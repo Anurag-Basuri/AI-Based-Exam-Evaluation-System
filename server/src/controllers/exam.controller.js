@@ -116,6 +116,16 @@ const getExamById = asyncHandler(async (req, res) => {
 	});
 
 	if (!exam) throw ApiError.NotFound('Exam not found');
+	if (req.user?.role === 'student') {
+		const sanitized = {
+			...exam,
+			questions: (exam.questions || []).map(({ answer, options, ...q }) => ({
+				...q,
+				options: (options || []).map(({ isCorrect, ...opt }) => opt),
+			})),
+		};
+		return ApiResponse.success(res, sanitized, 'Exam details fetched');
+	}
 	return ApiResponse.success(res, exam, 'Exam details fetched');
 });
 

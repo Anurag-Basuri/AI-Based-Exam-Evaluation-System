@@ -103,7 +103,7 @@ const getAllIssues = asyncHandler(async (req, res) => {
 	if (search) {
 		const searchRegex = { $regex: search, $options: 'i' };
 		const [studentIds, examIds] = await Promise.all([
-			mongoose.model('Student').find({ fullname: searchRegex }).select('_id').lean(),
+			mongoose.model('User').find({ role: 'student', fullname: searchRegex }).select('_id').lean(),
 			mongoose.model('Exam').find({ title: searchRegex }).select('_id').lean(),
 		]);
 		filter.$and = [
@@ -333,9 +333,11 @@ const getIssueById = asyncHandler(async (req, res) => {
 
 	if (!issue) throw ApiError.NotFound('Issue not found');
 
-	// Access Control: Teacher can only view their assigned issues
-	// (Optional: Allow viewing if they are an admin, but for now strict)
-	if (req.teacher && String(issue.assignedTo?._id || issue.assignedTo) !== String(req.teacher._id)) {
+	// Access Control: only the reporting student or the assigned teacher can view issue details
+	const requesterId = String(req.user?.id || '');
+	const isAssignedTeacher = String(issue.assignedTo?._id || issue.assignedTo) === requesterId;
+	const isReportingStudent = String(issue.student?._id || issue.student) === requesterId;
+	if (!isAssignedTeacher && !isReportingStudent) {
 		throw ApiError.Forbidden('You are not authorized to view this issue.');
 	}
 

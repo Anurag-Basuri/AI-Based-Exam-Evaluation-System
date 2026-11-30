@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import User from '../models/user.model.js';
 import Exam from '../models/exam.model.js';
+import Classroom from '../models/classroom.model.js';
 import Issue from '../models/issue.model.js';
 import Submission from '../models/submission.model.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -15,7 +16,7 @@ const updateTeacher = asyncHandler(async (req, res) => {
 
 	// Explicitly build update object to support partial updates
 	const updateData = {};
-	const allowedFields = ['username', 'fullname', 'email', 'phonenumber', 'gender', 'address'];
+	const allowedFields = ['username', 'fullname', 'email', 'phonenumber', 'gender', 'department', 'address'];
 
 	allowedFields.forEach(field => {
 		if (req.body[field] !== undefined) {
@@ -64,85 +65,89 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 	if (!teacherId) throw ApiError.Unauthorized('Teacher identification missing');
 
 	const TID = new mongoose.Types.ObjectId(teacherId);
+	const now = new Date();
 
-	// Aggregate exam-level summary and pending calculations server-side to avoid loading all docs
-	const summaryAgg = await Exam.aggregate([
-		{ $match: { createdBy: TID } },
-		{
-			$project: {
-				title: 1,
-				derivedStatus: { $ifNull: ['$derivedStatus', ''] },
-				submissionsCount: { $ifNull: ['$submissionsCount', 0] },
-				evaluatedCount: { $ifNull: ['$evaluatedCount', 0] },
-				enrolledCount: { $ifNull: ['$enrolledCount', 0] },
-				enrolled: 1,
-			},
-		},
-		{
-			$addFields: {
-				pendingCount: {
-					$max: [{ $subtract: ['$submissionsCount', '$evaluatedCount'] }, 0],
-				},
-				derivedLower: { $toLower: '$derivedStatus' },
-				enrolledResolved: {
-					$cond: [
-						{ $isArray: '$enrolled' },
-						{ $size: '$enrolled' },
-						{ $ifNull: ['$enrolledCount', 0] },
-					],
-				},
-			},
-		},
-		{
-			$group: {
-				_id: null,
-				totalExams: { $sum: 1 },
-				live: {
-					$sum: {
-						$cond: [{ $in: ['$derivedLower', ['live', 'active']] }, 1, 0],
+	// Compute accurate exam counts + submission metrics against actual Exam & Submission schemas
+	const [teacherExams, teacherClassrooms] = await Promise.all([
+		Exam.find({ createdBy: TID }).select('title status startTime endTime').lean(),
+		Classroom.find({ teacher: TID }).select('students').lean(),
+	]);
+
+	const examIds = teacherExams.map(e => e._id);
+	const subCountsAgg = examIds.length
+		? await Submission.aggregate([
+				{ $match: { exam: { $in: examIds } } },
+				{
+					$group: {
+						_id: '$exam',
+						submissionsCount: {
+							$sum: { $cond: [{ $ne: ['$status', 'in-progress'] }, 1, 0] },
+						},
+						evaluatedCount: {
+							$sum: { $cond: [{ $in: ['$status', ['evaluated', 'published']] }, 1, 0] },
+						},
+						pendingCount: {
+							$sum: { $cond: [{ $in: ['$status', ['submitted', 'evaluating']] }, 1, 0] },
+						},
+						totalAttempts: { $sum: 1 },
 					},
 				},
-				scheduled: { $sum: { $cond: [{ $eq: ['$derivedLower', 'scheduled'] }, 1, 0] } },
-				draft: { $sum: { $cond: [{ $eq: ['$derivedLower', 'draft'] }, 1, 0] } },
-				totalEnrolled: { $sum: '$enrolledResolved' },
-				pendingSubmissionsTotal: { $sum: '$pendingCount' },
-			},
-		},
-	]);
+		  ])
+		: [];
+	const subMap = new Map(subCountsAgg.map(s => [String(s._id), s]));
 
-	const summary = (Array.isArray(summaryAgg) && summaryAgg[0]) || {
-		totalExams: 0,
-		live: 0,
-		scheduled: 0,
-		draft: 0,
-		totalEnrolled: 0,
-		pendingSubmissionsTotal: 0,
+	let liveCount = 0;
+	let scheduledCount = 0;
+	let draftCount = 0;
+	let pendingSubmissionsTotal = 0;
+	const examsToReviewList = [];
+
+	for (const ex of teacherExams) {
+		const statusLower = String(ex.status || '').toLowerCase();
+		const start = ex.startTime ? new Date(ex.startTime) : null;
+		const end = ex.endTime ? new Date(ex.endTime) : null;
+		if (statusLower === 'draft') {
+			draftCount += 1;
+		} else if (statusLower === 'active') {
+			if (start && now < start) scheduledCount += 1;
+			else if (start && end && now >= start && now <= end) liveCount += 1;
+		}
+		const statsRow = subMap.get(String(ex._id)) || {
+			submissionsCount: 0,
+			evaluatedCount: 0,
+			pendingCount: 0,
+		};
+		pendingSubmissionsTotal += statsRow.pendingCount;
+		if (statsRow.pendingCount > 0) {
+			examsToReviewList.push({
+				_id: ex._id,
+				title: ex.title,
+				submissionsCount: statsRow.submissionsCount,
+				evaluatedCount: statsRow.evaluatedCount,
+				pendingCount: statsRow.pendingCount,
+			});
+		}
+	}
+
+	const uniqueStudents = new Set();
+	for (const cls of teacherClassrooms) {
+		for (const sid of cls.students || []) uniqueStudents.add(String(sid));
+	}
+
+	const summary = {
+		totalExams: teacherExams.length,
+		live: liveCount,
+		scheduled: scheduledCount,
+		draft: draftCount,
+		totalEnrolled: uniqueStudents.size,
+		pendingSubmissionsTotal,
 	};
 
-	// Top exams that need review (pending > 0)
-	const examsToReview = await Exam.aggregate([
-		{ $match: { createdBy: TID } },
-		{
-			$project: {
-				title: 1,
-				submissionsCount: { $ifNull: ['$submissionsCount', 0] },
-				evaluatedCount: { $ifNull: ['$evaluatedCount', 0] },
-			},
-		},
-		{
-			$addFields: {
-				pendingCount: {
-					$max: [{ $subtract: ['$submissionsCount', '$evaluatedCount'] }, 0],
-				},
-			},
-		},
-		{ $match: { pendingCount: { $gt: 0 } } },
-		{ $sort: { pendingCount: -1 } },
-		{ $limit: 5 },
-		{ $project: { _id: 1, title: 1, submissionsCount: 1, evaluatedCount: 1, pendingCount: 1 } },
-	]);
+	const examsToReview = examsToReviewList
+		.sort((a, b) => b.pendingCount - a.pendingCount)
+		.slice(0, 5);
 
-	// Recent submissions for teacher's exams (use lookup to avoid retrieving large exam lists)
+	// Recent submissions for teacher's exams
 	const recentSubmissions = await Submission.aggregate([
 		{ $sort: { createdAt: -1 } },
 		{
@@ -169,7 +174,8 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 				_id: 1,
 				createdAt: 1,
 				status: 1,
-				grade: 1,
+				totalMarks: 1,
+				grade: '$totalMarks',
 				'student._id': 1,
 				'student.fullname': 1,
 				'student.username': 1,
@@ -180,8 +186,8 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 		{ $limit: 5 },
 	]);
 
-	// Open issues count (simple, fast)
-	const openIssuesCount = await Issue.countDocuments({ teacher: TID, status: 'open' });
+	// Open issues count (Issue schema uses assignedTo)
+	const openIssuesCount = await Issue.countDocuments({ assignedTo: TID, status: 'open' });
 
 	// Analytics: Score distribution for all teacher's exams
 	const scoreDistribution = await Submission.aggregate([
@@ -268,7 +274,7 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 
 	// teacher info
 	const details = await User.findById(teacherId)
-		.select('username fullname email phonenumber gender address createdAt')
+		.select('username fullname email phonenumber gender department address createdAt')
 		.lean();
 	// ensure plain object and strip anything unexpected (defensive)
 	if (details) {
@@ -279,6 +285,7 @@ const getDashboardStats = asyncHandler(async (req, res) => {
 			email: details.email ?? '',
 			phonenumber: details.phonenumber ?? '',
 			gender: details.gender ?? '',
+			department: details.department ?? '',
 			address: details.address ?? null,
 			createdAt: details.createdAt ?? null,
 		};
@@ -332,7 +339,7 @@ const exportTeacherExams = asyncHandler(async (req, res) => {
 		Title: exam.title,
 		Description: exam.description,
 		'Duration (mins)': exam.duration,
-		'Max Marks': exam.max_marks || 0,
+		'Max Marks': exam.totalMarks || 0,
 		Status: exam.status,
 		'Created At': new Date(exam.createdAt).toLocaleString(),
 		'Start Time': exam.startTime ? new Date(exam.startTime).toLocaleString() : 'Not Set',

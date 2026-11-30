@@ -92,7 +92,7 @@ const exportStudentSubmissions = asyncHandler(async (req, res) => {
 	const studentId = req.userDoc?._id || req.user?.id;
 
 	const submissions = await Submission.find({ student: studentId })
-		.populate('exam', 'title searchId max_marks')
+		.populate('exam', 'title searchId totalMarks')
 		.lean();
 
 	const data = submissions.map(sub => ({
@@ -101,11 +101,11 @@ const exportStudentSubmissions = asyncHandler(async (req, res) => {
 		'Exam Code': sub.exam?.searchId || 'Unknown',
 		Status: sub.status,
 		Score: sub.totalMarks || 0,
-		'Max Score': sub.exam?.max_marks || 0,
+		'Max Score': sub.exam?.totalMarks || 0,
 		'Submitted At': sub.submittedAt
 			? new Date(sub.submittedAt).toLocaleString()
 			: 'Not Submitted',
-		'Evaluated At': sub.evaluationDate ? new Date(sub.evaluationDate).toLocaleString() : 'N/A',
+		'Evaluated At': sub.evaluatedAt ? new Date(sub.evaluatedAt).toLocaleString() : 'N/A',
 		Type: sub.submissionType || 'manual',
 	}));
 

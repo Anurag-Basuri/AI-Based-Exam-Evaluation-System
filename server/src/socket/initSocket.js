@@ -1,13 +1,30 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import Classroom from '../models/classroom.model.js';
 
 const buildCors = () => {
-	// Prefer explicit origins in prod; allow localhost:* in dev
-	const fromEnv = process.env.CORS_ORIGIN?.split(',')
+	const origins = new Set([
+		'http://localhost:5173',
+		'http://localhost:3000',
+		'https://ai-based-exam-evaluation-system.vercel.app',
+	]);
+	if (process.env.FRONTEND_URL) origins.add(process.env.FRONTEND_URL.trim());
+	const combined = `${process.env.CORS_ORIGINS || ''},${process.env.CORS_ORIGIN || ''}`;
+	combined
+		.split(',')
 		.map(s => s.trim())
-		.filter(Boolean);
-	if (fromEnv?.length) return { origin: fromEnv, credentials: true };
-	return { origin: [/^http:\/\/localhost:\d+$/], credentials: true };
+		.filter(Boolean)
+		.forEach(s => origins.add(s));
+	const allowList = [...origins];
+	return {
+		origin: (origin, callback) => {
+			if (!origin || /^http:\/\/localhost:\d+$/.test(origin) || allowList.includes(origin)) {
+				return callback(null, true);
+			}
+			return callback(new Error('Not allowed by Socket.IO CORS'));
+		},
+		credentials: true,
+	};
 };
 
 export function initSocket(httpServer, app) {
@@ -44,12 +61,8 @@ export function initSocket(httpServer, app) {
 		}
 	});
 
-	// Expose io to routes/controllers
+	// Expose io to app so middleware registered in app.js provides req.io
 	app.set('io', io);
-	app.use((req, res, next) => {
-		req.io = io;
-		next();
-	});
 
 	io.on('connection', socket => {
 		try {
@@ -61,10 +74,26 @@ export function initSocket(httpServer, app) {
 			// Teachers join a shared 'teachers' room
 			if (role === 'teacher') socket.join('teachers');
 
-			// Allow joining specific rooms (e.g., exam rooms)
-			socket.on('join', room => {
-				if (typeof room === 'string' && room.trim()) {
-					socket.join(room.trim());
+			// Allow joining authorized rooms (own userId, matching role room, or enrolled/owned classroom)
+			socket.on('join', async room => {
+				try {
+					if (typeof room !== 'string') return;
+					const trimmed = room.trim();
+					if (!trimmed) return;
+					if (trimmed === String(userId) || (trimmed === 'teachers' && role === 'teacher')) {
+						socket.join(trimmed);
+						return;
+					}
+					if (trimmed.startsWith('classroom-')) {
+						const clsId = trimmed.slice('classroom-'.length);
+						const member = await Classroom.exists({
+							_id: clsId,
+							$or: [{ teacher: userId }, { students: userId }],
+						});
+						if (member) socket.join(trimmed);
+					}
+				} catch {
+					// Ignore invalid room join attempts
 				}
 			});
 

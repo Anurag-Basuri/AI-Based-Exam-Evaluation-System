@@ -1,8 +1,21 @@
 import Exam from '../models/exam.model.js';
 import Question from '../models/question.model.js';
+import { invalidate } from '../services/cache.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+
+const syncExamsTotalsForQuestion = async (questionId, teacherId) => {
+	const linkedExams = await Exam.find({ questions: questionId }).select('_id createdBy questions');
+	for (const ex of linkedExams) {
+		const qs = await Question.find({ _id: { $in: ex.questions } }).select('max_marks').lean();
+		ex.totalMarks = qs.reduce((sum, item) => sum + (item.max_marks || 0), 0);
+		await ex.save();
+		await invalidate(`exam:${ex._id}`);
+		if (ex.createdBy) await invalidate(`exam-stats:${ex.createdBy}`);
+	}
+	if (teacherId) await invalidate(`exam-stats:${teacherId}`);
+};
 
 // Create a question (called one by one before exam creation)
 const createQuestion = asyncHandler(async (req, res) => {
@@ -76,7 +89,7 @@ const getTeacherQuestions = asyncHandler(async (req, res) => {
 		.sort({ createdAt: -1 })
 		.skip(skip)
 		.limit(lim)
-		.select('_id type text remarks max_marks options createdBy sourceExam createdAt')
+		.select('_id type text remarks max_marks options answer difficulty tags createdBy sourceExam createdAt')
 		.lean();
 
 	const totalPromise = Question.countDocuments(filter);
@@ -190,39 +203,38 @@ const updateQuestion = asyncHandler(async (req, res) => {
 	// Destructure after auth/locks
 	const { type, text, remarks, max_marks, options, answer, difficulty, tags } = req.body || {};
 
-	// Validate MCQ only if MCQ is intended or options are provided
-	if (type === 'multiple-choice' || (Array.isArray(options) && options.length > 0)) {
-		if (!Array.isArray(options) || options.length < 2) {
+	const nextType = type || questionDoc.type;
+	if (nextType === 'multiple-choice') {
+		const nextOpts = Array.isArray(options) ? options : questionDoc.options;
+		if (!Array.isArray(nextOpts) || nextOpts.length < 2) {
 			throw ApiError.BadRequest('Multiple-choice questions must have at least 2 options');
 		}
-		if (!options.some(opt => opt.isCorrect)) {
+		if (!nextOpts.some(opt => opt.isCorrect)) {
 			throw ApiError.BadRequest('At least one option must be marked as correct');
 		}
 	}
 
-	const updateFields = {};
-	if (type) updateFields.type = type;
-	if (typeof text === 'string') updateFields.text = text;
-	if (typeof remarks === 'string') updateFields.remarks = remarks;
-	if (max_marks !== undefined) updateFields.max_marks = max_marks;
-	if (Array.isArray(options)) updateFields.options = options;
-	if (difficulty) updateFields.difficulty = difficulty;
-	if (Array.isArray(tags)) updateFields.tags = tags;
-	if (type === 'subjective') updateFields.answer = answer || null;
-	if (!type && answer !== undefined && questionDoc.type === 'subjective') {
-		// allow updating answer for existing subjective without changing type
-		updateFields.answer = answer || null;
+	if (type) questionDoc.type = type;
+	if (typeof text === 'string') questionDoc.text = text;
+	if (typeof remarks === 'string') questionDoc.remarks = remarks;
+	if (max_marks !== undefined) questionDoc.max_marks = max_marks;
+	if (Array.isArray(options)) questionDoc.options = options;
+	if (difficulty) questionDoc.difficulty = difficulty;
+	if (Array.isArray(tags)) questionDoc.tags = tags;
+	if (questionDoc.type === 'subjective') {
+		questionDoc.options = [];
+		if (answer !== undefined) questionDoc.answer = answer || null;
+	} else {
+		questionDoc.answer = undefined;
 	}
 
-	const updated = await Question.findByIdAndUpdate(questionId, updateFields, {
-		new: true,
-		runValidators: true,
-	});
+	await questionDoc.save();
+	await syncExamsTotalsForQuestion(questionId, teacherId);
 
-	return ApiResponse.success(res, updated, 'Question updated successfully');
+	return ApiResponse.success(res, questionDoc, 'Question updated successfully');
 });
 
-// Delete a question (prevent delete if part of a locked exam)
+// Delete a question (prevent delete if part of any locked exam)
 const deleteQuestion = asyncHandler(async (req, res) => {
 	const questionId = req.params.id;
 	const teacherId = req.teacher?._id || req.user?.id;
@@ -238,16 +250,17 @@ const deleteQuestion = asyncHandler(async (req, res) => {
 		throw ApiError.Forbidden('Not authorized to delete this question');
 	}
 
-	// If question is part of an exam that is active/completed/cancelled, prevent delete
-	if (questionDoc.sourceExam) {
-		const exam = await Exam.findById(questionDoc.sourceExam);
-		if (exam && ['active', 'completed', 'cancelled'].includes(exam.status)) {
-			throw ApiError.Forbidden('Cannot delete a question that is part of a locked exam.');
-		}
+	const lockedExam = await Exam.findOne({
+		$or: [{ _id: questionDoc.sourceExam }, { questions: questionId }],
+		status: { $in: ['active', 'completed', 'cancelled'] },
+	}).select('_id');
+	if (lockedExam) {
+		throw ApiError.Forbidden('Cannot delete a question that is part of a locked exam.');
 	}
 
 	await Question.findByIdAndDelete(questionId);
 	await Exam.updateMany({ questions: questionId }, { $pull: { questions: questionId } });
+	await syncExamsTotalsForQuestion(questionId, teacherId);
 	return ApiResponse.success(res, { message: 'Question deleted successfully' });
 });
 

@@ -334,7 +334,7 @@ const uploadMaterial = asyncHandler(async (req, res) => {
 
 	req.io?.to(`classroom-${classroom._id}`).emit('classroom-materials-updated', {
 		classroomId: classroom._id,
-		material: newMaterial,
+		material: savedMaterial,
 	});
 
 	return ApiResponse.success(res, classroom, 'Material uploaded successfully');
@@ -549,8 +549,9 @@ const getMaterialDownloadUrl = asyncHandler(async (req, res) => {
 	if (!material) throw ApiError.NotFound('Material not found');
 	if (!material.publicId) throw ApiError.BadRequest('Material is missing publicId, cannot download directly');
 
-	// Create signed URL for downloading
+	// Create signed URL for downloading raw classroom materials
 	const signedUrl = cloudinary.url(material.publicId, {
+		resource_type: 'raw',
 		secure: true,
 		sign_url: true,
 		flags: 'attachment',

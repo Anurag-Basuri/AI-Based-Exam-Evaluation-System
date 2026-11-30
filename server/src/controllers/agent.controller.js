@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { AgentSession } from '../models/agentSession.model.js';
+import Classroom from '../models/classroom.model.js';
 import Exam from '../models/exam.model.js';
 import Question from '../models/question.model.js';
 import { ensureClassroomHydrated } from '../services/knowledge.service.js';
@@ -54,6 +55,7 @@ async function ensurePythonSession(session) {
  */
 function pipeSseAndPersist(pythonStream, res, sessionId, agentReplyMessage = null) {
 	let sseBuffer = '';
+	let persistChain = Promise.resolve();
 
 	const inspectBlock = async block => {
 		const lines = block.split('\n');
@@ -103,16 +105,20 @@ function pipeSseAndPersist(pythonStream, res, sessionId, agentReplyMessage = nul
 		sseBuffer = blocks.pop() || '';
 		for (const block of blocks) {
 			if (block.trim()) {
-				inspectBlock(block);
+				persistChain = persistChain.then(() => inspectBlock(block));
 			}
 		}
 	});
 
-	pythonStream.on('end', () => {
-		if (sseBuffer.trim()) {
-			inspectBlock(sseBuffer);
+	pythonStream.on('end', async () => {
+		try {
+			if (sseBuffer.trim()) {
+				persistChain = persistChain.then(() => inspectBlock(sseBuffer));
+			}
+			await persistChain;
+		} finally {
+			if (!res.writableEnded) res.end();
 		}
-		res.end();
 	});
 
 	pythonStream.on('error', err => {
@@ -127,6 +133,16 @@ export const createAgentSession = async (req, res) => {
 	try {
 		const { classroomId, config } = req.body;
 		const teacherId = req.userDoc?._id || req.user?.id;
+
+		if (classroomId) {
+			const classroom = await Classroom.findById(classroomId).select('teacher').lean();
+			if (!classroom) {
+				return res.status(404).json({ success: false, message: 'Classroom not found' });
+			}
+			if (String(classroom.teacher) !== String(teacherId)) {
+				return res.status(403).json({ success: false, message: 'Not authorized for this classroom' });
+			}
+		}
 
 		// Ensure ChromaDB cache is warm in Python (restoring from MongoDB if restarted)
 		if (classroomId) {
@@ -194,8 +210,24 @@ export const createAgentSession = async (req, res) => {
 // Proxies the SSE stream from Python to the client and persists completed draft to MongoDB
 export const streamSession = async (req, res) => {
 	const { sessionId } = req.params;
+	const teacherId = req.userDoc?._id || req.user?.id;
 
 	try {
+		const session = await AgentSession.findOne({ sessionId });
+		if (!session) {
+			return res.status(404).json({ success: false, message: 'Session not found in DB' });
+		}
+		if (String(session.teacherId) !== String(teacherId)) {
+			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
+		}
+		if (String(session.teacherId) !== String(teacherId)) {
+			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
+		}
+
+		await ensurePythonSession(session).catch(err => {
+			console.warn('[Agent] Session restore before stream warning:', err.message);
+		});
+
 		const response = await axios({
 			method: 'get',
 			url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/generate/stream`,
@@ -217,11 +249,18 @@ export const streamSession = async (req, res) => {
 
 export const getSessionState = async (req, res) => {
 	const { sessionId } = req.params;
+	const teacherId = req.userDoc?._id || req.user?.id;
 
 	try {
 		const session = await AgentSession.findOne({ sessionId });
 		if (!session) {
 			return res.status(404).json({ success: false, message: 'Session not found in DB' });
+		}
+		if (String(session.teacherId) !== String(teacherId)) {
+			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
+		}
+		if (String(session.teacherId) !== String(teacherId)) {
+			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
 		}
 
 		let draft = Array.isArray(session.draft) ? session.draft : [];
@@ -252,8 +291,17 @@ export const getSessionState = async (req, res) => {
 export const sendMessageToAgent = async (req, res) => {
 	const { sessionId } = req.params;
 	const { content } = req.body;
+	const teacherId = req.userDoc?._id || req.user?.id;
 
 	try {
+		const existingSession = await AgentSession.findOne({ sessionId });
+		if (!existingSession) {
+			return res.status(404).json({ success: false, message: 'Session not found in DB' });
+		}
+		if (String(existingSession.teacherId) !== String(teacherId)) {
+			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
+		}
+
 		const session = await AgentSession.findOneAndUpdate(
 			{ sessionId },
 			{ $push: { messages: { role: 'teacher', content } } },
@@ -294,6 +342,9 @@ export const saveDraftAsExam = async (req, res) => {
 		const session = await AgentSession.findOne({ sessionId });
 		if (!session) {
 			return res.status(404).json({ success: false, message: 'Session not found in DB' });
+		}
+		if (String(session.teacherId) !== String(teacherId)) {
+			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
 		}
 
 		let draft = Array.isArray(session.draft) ? session.draft : [];

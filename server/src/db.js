@@ -59,21 +59,7 @@ const connectDB = async () => {
 	}
 };
 
-// Gracefully close the MongoDB connection on termination
-const gracefulExit = async () => {
-	try {
-		await mongoose.connection.close();
-		console.log(colors.magenta('🔒 MongoDB connection closed due to app termination'));
-		process.exit(0);
-	} catch (err) {
-		console.error(colors.red('❌ Error during MongoDB disconnection:'), err);
-		process.exit(1);
-	}
-};
-
-process.on('SIGINT', gracefulExit);
-process.on('SIGTERM', gracefulExit);
-
+// Graceful shutdown is orchestrated centrally in server.js
 // Helper to check current DB connection status
 export const getConnectionStatus = () => mongoose.connection.readyState;
 

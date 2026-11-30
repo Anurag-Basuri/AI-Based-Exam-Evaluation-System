@@ -3,6 +3,7 @@ import http from 'http';
 import colors from 'colors';
 import app from './app.js';
 import connectDB from './db.js';
+import mongoose from 'mongoose';
 import { initSocket } from './socket/initSocket.js';
 import { startExamStatusScheduler } from './services/examStatus.service.js';
 import {
@@ -69,6 +70,12 @@ process.on('unhandledRejection', err => handleFatalError(err, 'Unhandled Rejecti
 				// Close Socket.IO
 				try {
 					io?.close(() => console.log(colors.magenta('📡 Socket.IO server closed.')));
+				} catch {
+					// ignore
+				}
+				try {
+					await mongoose.connection.close();
+					console.log(colors.magenta('🔒 MongoDB connection closed.'));
 				} catch {
 					// ignore
 				}

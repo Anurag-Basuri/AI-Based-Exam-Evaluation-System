@@ -20,19 +20,29 @@ const updateEvaluation = asyncHandler(async (req, res) => {
 });
 
 const evaluateSubmission = asyncHandler(async (req, res) => {
-	const submission = await SubmissionService.triggerAutoEvaluation(req.params.id);
+	const submission = await SubmissionService.triggerAutoEvaluation(
+		req.params.id,
+		req.userDoc?._id || req.user?.id,
+	);
 	return ApiResponse.success(res, submission, 'Submission evaluated');
 });
 
 const getSubmission = asyncHandler(async (req, res) => {
 	if (!req.query.examId || !req.query.studentId) throw ApiError.BadRequest('Exam ID and student ID are required');
-	const submission = await SubmissionService.getStudentSubmission(req.query.examId, req.query.studentId);
+	const requesterId = String(req.userDoc?._id || req.user?.id || '');
+	if (String(req.query.studentId) !== requesterId) {
+		throw ApiError.Forbidden('Not authorized to access another student submission');
+	}
+	const submission = await SubmissionService.getStudentSubmission(req.query.examId, requesterId);
 	return ApiResponse.success(res, submission, 'Submission fetched');
 });
 
 const getExamSubmissions = asyncHandler(async (req, res) => {
 	if (!req.params.id) throw ApiError.BadRequest('Exam ID required');
-	const results = await SubmissionService.getExamSubmissionsList(req.params.id);
+	const results = await SubmissionService.getExamSubmissionsList(
+		req.params.id,
+		req.userDoc?._id || req.user?.id,
+	);
 	return ApiResponse.success(res, results, 'Exam submissions fetched');
 });
 
@@ -79,9 +89,19 @@ const submitSubmissionById = asyncHandler(async (req, res) => {
 });
 
 const getSubmissionStatus = asyncHandler(async (req, res) => {
-	const submissionDb = await import('../models/submission.model.js').then(m => m.default.findById(req.params.id).select('status evaluatedAt totalMarks').lean());
+	const submissionDb = await import('../models/submission.model.js').then(m =>
+		m.default.findById(req.params.id).populate('exam', 'createdBy').select('student exam status evaluatedAt totalMarks').lean(),
+	);
 	if (!submissionDb) throw ApiError.NotFound('Submission not found');
-	return ApiResponse.success(res, submissionDb, 'Submission status fetched');
+	const requesterId = String(req.userDoc?._id || req.user?.id || '');
+	const isOwnerStudent = String(submissionDb.student) === requesterId;
+	const isExamTeacher = String(submissionDb.exam?.createdBy || '') === requesterId;
+	if (!isOwnerStudent && !isExamTeacher) throw ApiError.Forbidden('Not authorized');
+	return ApiResponse.success(
+		res,
+		{ _id: submissionDb._id, status: submissionDb.status, evaluatedAt: submissionDb.evaluatedAt, totalMarks: submissionDb.totalMarks },
+		'Submission status fetched',
+	);
 });
 
 const overrideEvaluation = asyncHandler(async (req, res) => {
@@ -123,10 +143,10 @@ const exportExamSubmissionsList = asyncHandler(async (req, res) => {
 			'Student Email': student.email || 'N/A',
 			Status: sub.status,
 			Score: sub.totalMarks || 0,
-			'Max Score': exam.max_marks || 0,
+			'Max Score': exam.totalMarks || 0,
 			'Started At': sub.startedAt ? new Date(sub.startedAt).toLocaleString() : 'N/A',
 			'Submitted At': sub.submittedAt ? new Date(sub.submittedAt).toLocaleString() : 'N/A',
-			'Evaluated At': sub.evaluationDate ? new Date(sub.evaluationDate).toLocaleString() : 'N/A',
+			'Evaluated At': sub.evaluatedAt ? new Date(sub.evaluatedAt).toLocaleString() : 'N/A',
 			Violations: sub.violations?.length || 0,
 			'Needs Review': sub.markedForReview?.length > 0 ? 'Yes' : 'No',
 		};

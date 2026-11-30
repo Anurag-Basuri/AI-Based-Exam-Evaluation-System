@@ -55,6 +55,13 @@ app.get('/', (req, res) => {
 	});
 });
 
+// Attach Socket.IO reference before routes so req.io works in every controller
+app.use((req, _res, next) => {
+	const io = req.app.get('io');
+	if (io) req.io = io;
+	next();
+});
+
 // API Routes (versioned) & internal service-to-service hydration route
 app.use('/api/internal', internalRouter);
 app.use('/api/v1', v1Router);
