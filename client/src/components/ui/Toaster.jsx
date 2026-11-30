@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import React from 'react';
 
 const ToastCtx = React.createContext(null);
@@ -11,7 +12,7 @@ export function ToastProvider({ children }) {
 	const push = React.useCallback((type, message, opts = {}) => {
 		const id = idSeq++;
 		const timeout = opts.timeout ?? defaultTimeout[type] ?? 3000;
-		const item = { id, type, message };
+		const item = { id, type, message, description: opts.description || '' };
 		setToasts(prev => [...prev, item]);
 		if (timeout > 0) {
 			setTimeout(() => {
@@ -85,7 +86,12 @@ function ToastViewport({ toasts, onClose }) {
 							gap: 10,
 						}}
 					>
-						<div style={{ flex: 1, color: '#fff' }}>{t.message}</div>
+						<div style={{ flex: 1, color: '#fff' }}>
+							<div>{t.message}</div>
+							{t.description ? (
+								<div style={{ fontSize: 12, opacity: 0.85, marginTop: 2 }}>{t.description}</div>
+							) : null}
+						</div>
 						<button
 							onClick={() => onClose(t.id)}
 							aria-label="Dismiss notification"

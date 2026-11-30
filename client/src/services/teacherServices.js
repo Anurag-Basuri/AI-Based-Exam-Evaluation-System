@@ -190,6 +190,10 @@ const normalizeExam = e => {
 		enrolled: typeof enrolled === 'number' ? enrolled : 0,
 		submissions: typeof submissions === 'number' ? submissions : 0,
 		questions: Array.isArray(e?.questions) ? e.questions.map(q => String(q?._id ?? q)) : [],
+		questionCount: e?.questionCount ?? (Array.isArray(e?.questions) ? e.questions.length : 0),
+		evaluatedCount: e?.evaluatedCount ?? 0,
+		publishedCount: e?.publishedCount ?? 0,
+		createdAt: e?.createdAt ?? null,
 		totalMarks: e?.totalMarks ?? 0,
 		publishedAt: formatDate(e?.publishedAt),
 		autoPublishResults: !!e?.autoPublishResults,
@@ -240,6 +244,8 @@ export const normalizeIssue = i => ({
 	assignedTo: i?.assignedTo?.fullname ?? null,
 	createdAt: i?.createdAt ? new Date(i.createdAt).toLocaleString() : (i?.created_at ?? ''),
 	resolvedAt: i?.resolvedAt ? new Date(i.resolvedAt).toLocaleString() : (i?.resolved_at ?? ''),
+	createdAtIso: i?.createdAt ?? i?.created_at ?? null,
+	resolvedAtIso: i?.resolvedAt ?? i?.resolved_at ?? null,
 	activityLog: Array.isArray(i.activityLog) ? i.activityLog : [],
 	internalNotes: Array.isArray(i.internalNotes) ? i.internalNotes : [],
 	submission: i.submission ? { id: String(i.submission?._id ?? i.submission) } : null,
@@ -264,6 +270,7 @@ const normalizeTeacher = t => {
 		phonenumber: t?.phonenumber ?? t?.phone ?? '',
 		department: t?.department ?? '',
 		address: addressString,
+		addressObj: addr && typeof addr === 'object' ? addr : null,
 		createdAt: t?.createdAt ?? t?.created_at ?? null,
 	};
 };
@@ -566,6 +573,7 @@ export const getTeacherDashboardStats = async () => {
 		},
 		examsToReview,
 		recentSubmissions,
+		analytics: payload?.analytics ?? { scoreDistribution: [], examPerformance: [] },
 		teacher,
 	};
 };

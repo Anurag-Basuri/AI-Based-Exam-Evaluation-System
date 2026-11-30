@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { createContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
 	registerUser,
@@ -18,7 +18,8 @@ export const AuthProvider = ({ children }) => {
 	const [isAuthenticated, setIsAuthenticated] = useState(false);
 	const [role, setRole] = useState(null);
 	const [isEmailVerified, setIsEmailVerified] = useState(false);
-	const [loading, setLoading] = useState(true);
+	const [initializing, setInitializing] = useState(true);
+	const [loading, setLoading] = useState(false);
 
 	// ── Hydrate auth state from stored token on mount ──────────────
 	useEffect(() => {
@@ -41,7 +42,7 @@ export const AuthProvider = ({ children }) => {
 			}
 			console.error('Auth init failed:', err);
 		} finally {
-			setLoading(false);
+			setInitializing(false);
 		}
 	}, []);
 
@@ -169,11 +170,17 @@ export const AuthProvider = ({ children }) => {
 
 	// ── Context value ───────────────────────────────────────────────
 
+	const syncIsEmailVerified = verified => {
+		setIsEmailVerified(!!verified);
+		setUser(prev => (prev ? { ...prev, isEmailVerified: !!verified } : prev));
+	};
+
 	const value = {
 		user,
 		isAuthenticated,
 		role,
 		isEmailVerified,
+		initializing,
 		loading,
 		register: handleRegister,
 		login: handleLogin,
@@ -182,7 +189,7 @@ export const AuthProvider = ({ children }) => {
 		setUser,
 		setRole,
 		setIsAuthenticated,
-		setIsEmailVerified,
+		setIsEmailVerified: syncIsEmailVerified,
 	};
 
 	return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

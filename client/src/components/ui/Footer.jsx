@@ -47,7 +47,7 @@ const Footer = () => {
 						href="https://react.dev/"
 						target="_blank"
 						rel="noreferrer"
-						style={linkStyle(theme)}
+						style={linkStyle()}
 					>
 						Docs
 					</a>
@@ -57,7 +57,7 @@ const Footer = () => {
 	);
 };
 
-const linkStyle = theme => ({
+const linkStyle = () => ({
 	color: 'var(--text-muted)',
 	textDecoration: 'none',
 	borderBottom: '1px dashed transparent',

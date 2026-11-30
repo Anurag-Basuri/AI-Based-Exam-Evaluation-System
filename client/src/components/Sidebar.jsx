@@ -39,11 +39,6 @@ const Sidebar = ({
 		if (isControlled) setInternalExpanded(!!controlledExpanded);
 	}, [isControlled, controlledExpanded]);
 
-	// safe handlers to open/close drawer (use onToggle if parent controls)
-	const openDrawer = () => {
-		if (isControlled) onToggle?.(true);
-		else setInternalExpanded(true);
-	};
 	const closeDrawer = () => {
 		if (isControlled) onToggle?.(false);
 		else setInternalExpanded(false);

@@ -4,7 +4,6 @@ import {
 	getToken,
 	removeToken,
 	setToken,
-	decodeToken,
 } from '../utils/handleToken.js';
 
 // BASE CONFIG

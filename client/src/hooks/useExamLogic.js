@@ -43,6 +43,7 @@ export const useExamLogic = submissionId => {
 	const submissionRef = useRef(submission);
 	const pendingSave = useRef(null);
 	const violationThrottleRef = useRef(0);
+	const violationsCountRef = useRef(0);
 	// Track the save generation: incremented every time the user edits an answer.
 	// When a save completes, we only overwrite submission state if no newer edits
 	// happened while the network call was in-flight. This prevents the "vanishing
@@ -55,8 +56,14 @@ export const useExamLogic = submissionId => {
 	}, [submission]);
 
 	const setSubmissionState = useCallback(newSubmission => {
-		setSubmission(newSubmission);
+		if (typeof newSubmission === 'function') {
+			const next = newSubmission(submissionRef.current);
+			submissionRef.current = next;
+			setSubmission(next);
+			return;
+		}
 		submissionRef.current = newSubmission;
+		setSubmission(newSubmission);
 	}, []);
 
 	// --- Load Submission ---
@@ -71,7 +78,7 @@ export const useExamLogic = submissionId => {
 
 				const subData = await safeApiCall(getSubmissionById, submissionId);
 
-				if (['submitted', 'evaluated', 'published'].includes(subData.status)) {
+				if (['submitted', 'evaluating', 'evaluated', 'published'].includes(subData.status)) {
 					navigate('/student/results', { replace: true });
 					return;
 				}
@@ -111,7 +118,7 @@ export const useExamLogic = submissionId => {
 	}, [submissionId, navigate, toastError, setSubmissionState]);
 
 	// --- Timer ---
-	const timer = useTimer(submission?.startedAt, submission?.duration);
+	const timer = useTimer(submission?.startedAt, submission?.duration, submission?.endTime);
 
 	// --- Submit Logic ---
 	const finalSubmit = useCallback(
@@ -170,22 +177,20 @@ export const useExamLogic = submissionId => {
 			if (now - violationThrottleRef.current < 2000) return;
 			violationThrottleRef.current = now;
 
-			setViolations(prev => {
-				const newCount = (prev?.count || 0) + 1;
-				setViolationOverlay(type);
+			const newCount = violationsCountRef.current + 1;
+			violationsCountRef.current = newCount;
+			setViolations({ count: newCount, lastType: type });
+			setViolationOverlay(type);
 
-				if (submissionId) {
-					apiClient
-						.post(`/api/v1/submissions/${submissionId}/violation`, { type })
-						.catch(() => {});
-				}
+			if (submissionId) {
+				apiClient
+					.post(`/api/v1/submissions/${submissionId}/violation`, { type })
+					.catch(() => {});
+			}
 
-				if (newCount > MAX_VIOLATIONS) {
-					finalSubmit(true, `Exceeded warning limit (${MAX_VIOLATIONS} violations). Auto-submitting.`);
-				}
-
-				return { count: newCount, lastType: type };
-			});
+			if (newCount > MAX_VIOLATIONS) {
+				finalSubmit(true, `Exceeded warning limit (${MAX_VIOLATIONS} violations). Auto-submitting.`);
+			}
 		},
 		[submissionId, autoSubmitting, finalSubmit],
 	);
@@ -334,7 +339,11 @@ export const useExamLogic = submissionId => {
 									responseOption: a.responseOption ? String(a.responseOption) : null,
 							  }))
 							: updated.answers;
-						setSubmissionState({ ...currentSubmission, ...updated });
+						const preservedQuestions =
+							Array.isArray(updated.questions) && updated.questions[0]?.text
+								? updated.questions
+								: currentSubmission.questions;
+						setSubmissionState({ ...currentSubmission, ...updated, questions: preservedQuestions });
 					}
 					// Either way, mark as saved
 					hasUnsavedChanges.current = false;
@@ -380,30 +389,32 @@ export const useExamLogic = submissionId => {
 		// Bump the edit generation so in-flight saves know not to overwrite
 		answerEditGenRef.current += 1;
 
-		let newAnswersForSave;
-		setSubmissionState(prev => {
-			if (!prev) return prev;
-			const newAnswers = Array.isArray(prev.answers) ? [...prev.answers] : [];
-			const qid = String(questionId);
-			const idx = newAnswers.findIndex(a => String(a.question) === qid);
+		const prev = submissionRef.current;
+		if (!prev) return;
+		const newAnswers = Array.isArray(prev.answers) ? [...prev.answers] : [];
+		const qid = String(questionId);
+		const idx = newAnswers.findIndex(a => String(a.question) === qid);
+		const safeOption =
+			value !== null && value !== undefined && value !== '' ? String(value) : null;
+		const safeText = String(value ?? '');
 
-			if (idx === -1) {
-				newAnswers.push({
-					question: qid,
-					responseText: type === 'multiple-choice' ? '' : String(value || ''),
-					responseOption: type === 'multiple-choice' ? String(value || null) : null,
-				});
-			} else {
-				newAnswers[idx] = {
-					...newAnswers[idx],
-					[type === 'multiple-choice' ? 'responseOption' : 'responseText']:
-						type === 'multiple-choice' ? String(value || null) : String(value || ''),
-				};
-			}
-			newAnswersForSave = JSON.parse(JSON.stringify(newAnswers));
-			return { ...prev, answers: newAnswers };
-		});
-		debouncedSave(newAnswersForSave, null);
+		if (idx === -1) {
+			newAnswers.push({
+				question: qid,
+				responseText: type === 'multiple-choice' ? '' : safeText,
+				responseOption: type === 'multiple-choice' ? safeOption : null,
+			});
+		} else {
+			newAnswers[idx] = {
+				...newAnswers[idx],
+				[type === 'multiple-choice' ? 'responseOption' : 'responseText']:
+					type === 'multiple-choice' ? safeOption : safeText,
+			};
+		}
+
+		const nextSubmission = { ...prev, answers: newAnswers };
+		setSubmissionState(nextSubmission);
+		debouncedSave(JSON.parse(JSON.stringify(newAnswers)), null);
 	};
 
 	const toggleReview = () => {
@@ -454,7 +465,7 @@ export const useExamLogic = submissionId => {
 };
 
 // --- Timer ---
-const useTimer = (startedAt, duration) => {
+const useTimer = (startedAt, duration, endTime) => {
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
 		const id = setInterval(() => setNow(Date.now()), 1000);
@@ -463,7 +474,10 @@ const useTimer = (startedAt, duration) => {
 	return useMemo(() => {
 		if (!startedAt || !duration)
 			return { remainingMs: null, remaining: { mm: '--', ss: '--' } };
-		const end = new Date(startedAt).getTime() + Number(duration) * 60 * 1000;
+		const durationEnd = new Date(startedAt).getTime() + Number(duration) * 60 * 1000;
+		const parsedEndTime = endTime ? new Date(endTime).getTime() : NaN;
+		const end =
+			Number.isFinite(parsedEndTime) ? Math.min(durationEnd, parsedEndTime) : durationEnd;
 		const remMs = Math.max(0, end - now);
 		const totalS = Math.floor(remMs / 1000);
 		return {
@@ -473,5 +487,5 @@ const useTimer = (startedAt, duration) => {
 				ss: String(totalS % 60).padStart(2, '0'),
 			},
 		};
-	}, [startedAt, duration, now]);
+	}, [startedAt, duration, endTime, now]);
 };

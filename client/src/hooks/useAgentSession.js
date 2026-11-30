@@ -1,8 +1,9 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { apiClient as axiosInstance, API_BASE_URL } from '../services/api';
-import { toast } from 'react-toastify';
+import { useToast } from '../components/ui/Toaster.jsx';
 
 export const useAgentSession = () => {
+    const toast = useToast();
     const [sessionId, setSessionId] = useState(null);
     const [messages, setMessages] = useState([]);
     const [steps, setSteps] = useState([]);
@@ -25,6 +26,8 @@ export const useAgentSession = () => {
         }
     }, []);
 
+    useEffect(() => () => _closeStream(), [_closeStream]);
+
     const _handleStream = useCallback((url) => {
         return new Promise((resolve, reject) => {
             _closeStream();
@@ -42,12 +45,12 @@ export const useAgentSession = () => {
                 try {
                     const stepData = JSON.parse(e.data);
                     setSteps(prev => [...prev, { ...stepData, id: Date.now() }]);
-                } catch (err) {
+                } catch {
                     setSteps(prev => [...prev, { type: 'info', message: e.data, id: Date.now() }]);
                 }
             });
 
-            es.addEventListener('node_complete', (e) => {
+            es.addEventListener('node_complete', () => {
                 // Internal graph node completed
             });
 
@@ -177,7 +180,7 @@ export const useAgentSession = () => {
                             toast.error(`Agent error: ${eventData}`);
                             isComplete = true;
                         }
-                    } catch (e) {
+                    } catch {
                         // Partial JSON parse, skip
                     }
                 }
@@ -235,6 +238,7 @@ export const useAgentSession = () => {
         isGenerating,
         startSession,
         sendMessage,
+        fetchSessionState,
         saveDraft,
         resetSession,
     };

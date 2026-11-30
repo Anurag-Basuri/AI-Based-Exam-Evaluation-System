@@ -55,8 +55,8 @@ const withBoundary = node => <ErrorBoundary>{node}</ErrorBoundary>;
  * to their role-specific dashboard.
  */
 const RedirectIfAuth = ({ children }) => {
-	const { isAuthenticated, role, loading, isEmailVerified } = useAuth();
-	if (loading) return <RouteFallback />;
+	const { isAuthenticated, role, initializing, isEmailVerified } = useAuth();
+	if (initializing) return <RouteFallback />;
 	if (isAuthenticated && role) {
 		const params = new URLSearchParams(window.location.search);
 		const returnTo = params.get('redirect');

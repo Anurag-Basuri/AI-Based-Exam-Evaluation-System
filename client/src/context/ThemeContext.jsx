@@ -20,7 +20,9 @@ const getPreferredTheme = () => {
 			const stored = localStorage.getItem('eduai-theme');
 			if (stored === 'light' || stored === 'dark') return stored;
 		}
-	} catch {}
+	} catch {
+		/* ignore storage read errors */
+	}
 	const mq = getMediaQuery();
 	return mq && mq.matches ? 'dark' : 'light';
 };
@@ -64,7 +66,9 @@ export const ThemeProvider = ({ children }) => {
 		try {
 			applyPalette(theme);
 			if (typeof localStorage !== 'undefined') localStorage.setItem('eduai-theme', theme);
-		} catch {}
+		} catch {
+		/* ignore storage read errors */
+	}
 	}, [theme]);
 
 	// Keep for future "auto" mode support

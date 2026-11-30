@@ -13,17 +13,32 @@ const inputStyle = {
 	fontSize: 14,
 };
 
-const QuestionForm = ({ defaultType = 'multiple-choice', onCancel, onSave }) => {
-	const [type, setType] = React.useState(defaultType);
-	const [text, setText] = React.useState('');
-	const [remarks, setRemarks] = React.useState('');
-	const [maxMarks, setMaxMarks] = React.useState(1);
-	const [mcq, setMcq] = React.useState([
-		{ text: '', isCorrect: false },
-		{ text: '', isCorrect: false },
-	]);
-	const [answer, setAnswer] = React.useState('');
+const buildMcqState = opts =>
+	Array.isArray(opts) && opts.length > 0
+		? opts.map(o => ({ text: o?.text || '', isCorrect: !!o?.isCorrect }))
+		: [
+				{ text: '', isCorrect: false },
+				{ text: '', isCorrect: false },
+			];
+
+const QuestionForm = ({ defaultType = 'multiple-choice', defaultValue = null, onCancel, onSave }) => {
+	const [type, setType] = React.useState(defaultValue?.type || defaultType);
+	const [text, setText] = React.useState(defaultValue?.text || '');
+	const [remarks, setRemarks] = React.useState(defaultValue?.remarks || '');
+	const [maxMarks, setMaxMarks] = React.useState(defaultValue?.max_marks ?? 1);
+	const [mcq, setMcq] = React.useState(() => buildMcqState(defaultValue?.options));
+	const [answer, setAnswer] = React.useState(defaultValue?.answer || '');
 	const [error, setError] = React.useState('');
+
+	React.useEffect(() => {
+		setType(defaultValue?.type || defaultType);
+		setText(defaultValue?.text || '');
+		setRemarks(defaultValue?.remarks || '');
+		setMaxMarks(defaultValue?.max_marks ?? 1);
+		setMcq(buildMcqState(defaultValue?.options));
+		setAnswer(defaultValue?.answer || '');
+		setError('');
+	}, [defaultValue, defaultType]);
 
 	const validate = () => {
 		if (!type) return 'Type is required';
@@ -75,7 +90,9 @@ const QuestionForm = ({ defaultType = 'multiple-choice', onCancel, onSave }) => 
 				}}
 			>
 				<div>
-					<h3 style={{ margin: 0, color: 'var(--text)' }}>Create Question</h3>
+					<h3 style={{ margin: 0, color: 'var(--text)' }}>
+						{defaultValue ? 'Edit Question' : 'Create Question'}
+					</h3>
 					<p style={{ margin: '4px 0 0 0', color: 'var(--text-muted)' }}>
 						Supports MCQ and subjective.
 					</p>

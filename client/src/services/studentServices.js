@@ -1,4 +1,4 @@
-import { apiClient, ApiError, parseAxiosError, safeApiCall } from './api.js';
+import { apiClient, ApiError, safeApiCall } from './api.js';
 
 // Re-export centralized utilities so existing consumers don't break
 export { ApiError, safeApiCall };
@@ -195,11 +195,12 @@ const normalizeSubmission = s => {
 	const hasScore = typeof score === 'number' && Number.isFinite(score);
 	const percentage = hasScore && maxScore > 0 ? Math.round((score / maxScore) * 100) : null;
 
-	// Robust date handling: format only if it's not already a string
+	// Robust date handling: keep ISO string for downstream formatters; convert Date instances
 	const formatDt = dt => {
-		if (!dt || typeof dt === 'string') return dt || null; // Return null instead of empty string
+		if (!dt) return null;
+		if (typeof dt === 'string') return dt;
 		try {
-			return new Date(dt).toLocaleString();
+			return dt instanceof Date ? dt.toISOString() : new Date(dt).toISOString();
 		} catch {
 			return null;
 		}
@@ -212,6 +213,7 @@ const normalizeSubmission = s => {
 		examPolicy: s.exam?.aiPolicy,
 		instructions: s.instructions ?? s.exam?.instructions,
 		duration: Number(s.duration ?? s.exam?.duration ?? 0),
+		endTime: s.endTime || s.exam?.endTime || null,
 		answers: normalizedAnswers,
 		questions: questions,
 		markedForReview: Array.isArray(s.markedForReview)
@@ -221,6 +223,7 @@ const normalizeSubmission = s => {
 		maxScore,
 		percentage,
 		status: s.status ?? 'pending',
+		createdAt: s.createdAt ?? s.startedAt ?? null,
 		startedAt: s.startedAt,
 		submittedAt: formatDt(s.submittedAt),
 		remarks: s.remarks || '',
@@ -260,6 +263,7 @@ export const startExam = async examId => {
 
 // Student: Submissions
 let submissionsCache = {
+	key: '',
 	data: null,
 	timestamp: 0,
 };
@@ -267,9 +271,11 @@ const CACHE_DURATION = 60 * 1000; // 60 seconds
 
 export const getMySubmissions = async (params = {}, forceRefresh = false) => {
 	const now = Date.now();
+	const cacheKey = JSON.stringify(params || {});
 	if (
 		!forceRefresh &&
 		submissionsCache.data &&
+		submissionsCache.key === cacheKey &&
 		now - submissionsCache.timestamp < CACHE_DURATION
 	) {
 		return submissionsCache.data;
@@ -281,6 +287,7 @@ export const getMySubmissions = async (params = {}, forceRefresh = false) => {
 
 	// Update cache
 	submissionsCache = {
+		key: cacheKey,
 		data: normalizedList,
 		timestamp: now,
 	};
@@ -313,7 +320,7 @@ export const submitSubmission = async (submissionId, payload) => {
 };
 
 // Issues (Student)
-const normalizeIssue = i => {
+export const normalizeIssue = i => {
 	if (!i) {
 		return {
 			id: '',
@@ -371,13 +378,25 @@ export const replyToIssue = (issueId, message) => tryPost(EP.issueReply(issueId)
 
 // Convenience for issue form dropdown
 export const getMySubmissionsForIssues = async () => {
-	// Use the main getMySubmissions function to leverage caching and normalization
-	const submissions = await getMySubmissions({ status: 'submitted' });
+	// Fetch all student submissions so evaluated/published/evaluating exams remain selectable
+	const submissions = await getMySubmissions();
+	const eligibleStatuses = new Set(['submitted', 'evaluating', 'evaluated', 'published']);
 
-	return submissions.map(s => ({
-		id: s.id,
-		label: `${s.examTitle} (Submitted: ${s.submittedAt || 'N/A'})`,
-	}));
+	return submissions
+		.filter(s => eligibleStatuses.has(String(s.status || '').toLowerCase()))
+		.map(s => {
+			let submittedLabel = 'N/A';
+			if (s.submittedAt) {
+				const d = new Date(s.submittedAt);
+				submittedLabel = Number.isNaN(d.getTime())
+					? String(s.submittedAt)
+					: d.toLocaleDateString();
+			}
+			return {
+				id: s.id,
+				label: `${s.examTitle} (Submitted: ${submittedLabel})`,
+			};
+		});
 };
 
 // ---------- Classrooms (Student) ----------

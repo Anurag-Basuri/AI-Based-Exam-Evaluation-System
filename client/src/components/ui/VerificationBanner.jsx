@@ -1,20 +1,18 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth.js';
 import { resendVerification } from '../../services/apiServices.js';
 
 // A dismissible warning banner that appears at the top of the dashboard
 // when the user's email is not verified. Offers one-click resend + link to the verification page.
 const VerificationBanner = () => {
-	const navigate = useNavigate();
-	const { user, role } = useAuth();
+	const { user, isEmailVerified } = useAuth();
 	const [dismissed, setDismissed] = useState(false);
 	const [sending, setSending] = useState(false);
 	const [sent, setSent] = useState(false);
 	const [error, setError] = useState('');
 
 	// Don't render if verified or dismissed
-	if (!user || user.isEmailVerified || dismissed) return null;
+	if (!user || isEmailVerified || user.isEmailVerified || dismissed) return null;
 
 	const handleResend = async () => {
 		setSending(true);
