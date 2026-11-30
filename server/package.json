@@ -12,8 +12,8 @@
 		"node": ">=18.0.0"
 	},
 	"keywords": [],
-	"author": "",
-	"license": "ISC",
+	"author": "Anurag Basuri",
+	"license": "MIT",
 	"description": "",
 	"dependencies": {
 		"@upstash/ratelimit": "^2.0.8",
