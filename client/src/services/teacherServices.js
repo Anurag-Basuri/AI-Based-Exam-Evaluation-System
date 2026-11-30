@@ -631,6 +631,15 @@ export const getMaterialDownloadUrl = async (classroomId, materialId) => {
 	return res?.data?.data?.downloadUrl || res?.data?.data?.url || null;
 };
 
+export const reEmbedClassroomMaterial = async (classroomId, materialId) => {
+	const res = await apiClient.post(
+		`/api/v1/classrooms/${classroomId}/materials/${materialId}/re-embed`,
+		{},
+		{ timeout: 120000 },
+	);
+	return res?.data?.data || res?.data || {};
+};
+
 // Export
 export const exportTeacherProfileCsv = () =>
 	apiClient.get('/api/v1/teachers/export/profile', { responseType: 'blob' });

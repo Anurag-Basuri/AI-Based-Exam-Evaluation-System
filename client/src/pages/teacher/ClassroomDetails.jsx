@@ -36,6 +36,7 @@ import {
 	deleteTeacherClassroom,
 	resetClassroomJoinCode,
 	getMaterialDownloadUrl,
+	reEmbedClassroomMaterial,
 } from '../../services/teacherServices';
 import { useToast } from '../../components/ui/Toaster';
 import ConfirmModal from '../../components/ui/ConfirmModal';
@@ -69,6 +70,7 @@ export default function TeacherClassroomDetails() {
 	const [uploading, setUploading] = useState(false);
 	const [deletingId, setDeletingId] = useState(null);
 	const [downloadingId, setDownloadingId] = useState(null);
+	const [reEmbeddingId, setReEmbeddingId] = useState(null);
 	const [deletingClassroom, setDeletingClassroom] = useState(false);
 	const [copiedCode, setCopiedCode] = useState(false);
 	const [copiedLink, setCopiedLink] = useState(false);
@@ -248,6 +250,42 @@ export default function TeacherClassroomDetails() {
 			addToast(error.message || 'Failed to get download link', 'error');
 		} finally {
 			setDownloadingId(null);
+		}
+	};
+
+	const handleReEmbedMaterial = async materialId => {
+		setReEmbeddingId(materialId);
+		setClassroom(prev => ({
+			...prev,
+			materials: prev.materials.map(m =>
+				m._id === materialId ? { ...m, embeddingStatus: 'processing' } : m,
+			),
+		}));
+		try {
+			const res = await reEmbedClassroomMaterial(id, materialId);
+			setClassroom(prev => ({
+				...prev,
+				materials: prev.materials.map(m =>
+					m._id === materialId
+						? {
+								...m,
+								embeddingStatus: 'completed',
+								chunkCount: res?.chunkCount ?? m.chunkCount ?? 0,
+						  }
+						: m,
+				),
+			}));
+			addToast('Material indexed for AI exam generation & grading!', 'success');
+		} catch (error) {
+			setClassroom(prev => ({
+				...prev,
+				materials: prev.materials.map(m =>
+					m._id === materialId ? { ...m, embeddingStatus: 'failed' } : m,
+				),
+			}));
+			addToast(error.message || 'Failed to re-index material', 'error');
+		} finally {
+			setReEmbeddingId(null);
 		}
 	};
 
@@ -534,10 +572,41 @@ export default function TeacherClassroomDetails() {
 													<span className="rounded-md bg-gray-100 dark:bg-gray-800 px-2 py-1">{formatBytes(mat.size)}</span>
 													<span className="opacity-50">•</span>
 													<span>{new Date(mat.uploadedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>
+													<span className="opacity-50">•</span>
+													{mat.embeddingStatus === 'completed' ? (
+														<span className="rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2 py-0.5">
+															Indexed ({mat.chunkCount || 0} chunks)
+														</span>
+													) : mat.embeddingStatus === 'failed' ? (
+														<span className="rounded-md bg-rose-500/10 text-rose-600 dark:text-rose-400 px-2 py-0.5">
+															Index Failed
+														</span>
+													) : mat.embeddingStatus === 'processing' ? (
+														<span className="rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 px-2 py-0.5">
+															Indexing...
+														</span>
+													) : (
+														<span className="rounded-md bg-gray-100 dark:bg-gray-800 px-2 py-0.5">
+															Pending Index
+														</span>
+													)}
 												</div>
 											</div>
 										</div>
-										<div className="flex items-center gap-2 opacity-0 group-hover/item:opacity-100 transition-opacity">
+										<div className={`flex items-center gap-2 transition-opacity ${mat.embeddingStatus === 'failed' || reEmbeddingId === mat._id ? 'opacity-100' : 'opacity-0 group-hover/item:opacity-100'}`}>
+											<button
+												onClick={() => handleReEmbedMaterial(mat._id)}
+												disabled={reEmbeddingId === mat._id}
+												className={`flex h-10 items-center justify-center rounded-xl px-3 text-xs font-bold gap-1.5 transition-all disabled:opacity-50 ${
+													mat.embeddingStatus === 'failed'
+														? 'bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-500/20 dark:text-indigo-400 dark:hover:bg-indigo-500/30'
+														: 'bg-gray-50 text-gray-600 hover:bg-indigo-50 hover:text-indigo-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-400'
+												}`}
+												title="Re-index material for AI"
+											>
+												<RefreshCw className={`h-4 w-4 ${reEmbeddingId === mat._id ? 'animate-spin' : ''}`} />
+												{mat.embeddingStatus === 'failed' && <span>Re-index</span>}
+											</button>
 											<button
 												onClick={(e) => handleDownloadMaterial(e, mat._id)}
 												disabled={downloadingId === mat._id}
