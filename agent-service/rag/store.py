@@ -14,6 +14,7 @@ import math
 import os
 import re
 import time
+import zlib
 from typing import Any, Dict, List, Optional
 
 import chromadb
@@ -35,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 _HF_ROUTER_BASE = "https://router.huggingface.co/hf-inference/models"
 _RETRYABLE_STATUS = {429, 502, 503, 504}
+LEXICAL_HASH_MODEL = "lexical-hash-384"
+LEXICAL_HASH_DIM = 384
 _STOPWORDS = frozenset({
     "the", "is", "are", "was", "were", "be", "been", "being", "a", "an", "and",
     "or", "of", "to", "in", "on", "for", "with", "as", "by", "at", "from",
@@ -129,6 +132,41 @@ def compute_bm25_scores(
     if max_score <= 0.0:
         return [0.0] * n_docs
     return [s / max_score for s in raw_scores]
+
+
+def compute_lexical_hash_embedding(text: str, dim: int = LEXICAL_HASH_DIM) -> list[float]:
+    """
+    Deterministic pure-Python 384-dim signed feature-hash embedding for offline/402 fallback.
+    Requires zero ML runtime overhead and stays dimension-compatible with all-MiniLM-L6-v2.
+    """
+    if dim <= 0:
+        raise ValueError("dim must be positive")
+    tokens = _tokenize_lexical(text or "")
+    if not tokens:
+        val = 1.0 / math.sqrt(dim)
+        return [val] * dim
+
+    features: list[str] = list(tokens)
+    for i in range(len(tokens) - 1):
+        features.append(f"{tokens[i]}_{tokens[i + 1]}")
+    for tok in set(tokens):
+        if len(tok) >= 4:
+            for j in range(len(tok) - 2):
+                features.append(f"#{tok[j:j + 3]}")
+
+    counts = Counter(features)
+    vec = [0.0] * dim
+    for feat, count in counts.items():
+        h = zlib.crc32(feat.encode("utf-8"))
+        idx = h % dim
+        sign = 1.0 if ((h >> 16) & 1) == 0 else -1.0
+        vec[idx] += sign * (1.0 + math.log(count))
+
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm <= 0.0:
+        val = 1.0 / math.sqrt(dim)
+        return [val] * dim
+    return [round(v / norm, 6) for v in vec]
 
 
 class RouterHuggingFaceEmbeddingFunction(EmbeddingFunction[Documents]):
@@ -414,9 +452,11 @@ class VectorStoreManager:
             embeddings_valid = True
 
             stored_model = str(doc.get("embeddingModel") or doc.get("embedding_model") or "").split("/")[-1].lower()
-            if stored_model and stored_model != expected_model:
+            is_known_compatible = stored_model in ("", expected_model, LEXICAL_HASH_MODEL)
+            if stored_model and not is_known_compatible:
                 embeddings_valid = False
 
+            meta_model = stored_model or expected_model
             for idx, c in enumerate(sorted_chunks):
                 c_idx = _safe_chunk_idx(c, idx)
                 metadatas.append({
@@ -428,6 +468,7 @@ class VectorStoreManager:
                     "section_title": str(c.get("sectionTitle") or c.get("section_title") or ""),
                     "has_code": bool(c.get("hasCode", c.get("has_code", False))),
                     "has_table": bool(c.get("hasTable", c.get("has_table", False))),
+                    "embedding_model": meta_model,
                 })
                 emb = c.get("embedding")
                 if embeddings_valid and isinstance(emb, list) and len(emb) > 0:
@@ -436,7 +477,18 @@ class VectorStoreManager:
                     embeddings_valid = False
 
             if not embeddings_valid:
-                precomputed_embeddings = self.embedding_fn.embed_batch(search_texts)
+                try:
+                    precomputed_embeddings = self.embedding_fn.embed_batch(search_texts)
+                    for m in metadatas:
+                        m["embedding_model"] = expected_model
+                except Exception as embed_err:
+                    logger.warning(
+                        f"[Hydration] Dense embed failed for doc {doc_id} ({embed_err}); "
+                        f"using {LEXICAL_HASH_MODEL} fallback vectors."
+                    )
+                    precomputed_embeddings = [compute_lexical_hash_embedding(t) for t in search_texts]
+                    for m in metadatas:
+                        m["embedding_model"] = LEXICAL_HASH_MODEL
 
             self.delete_document(classroom_id, doc_id)
             collection = self.get_or_create_collection(classroom_id)
@@ -593,14 +645,23 @@ class VectorStoreManager:
             return []
 
         where_clause = _build_where_clause(doc_ids)
-        if where_clause:
-            matched = collection.get(where=where_clause, include=[])
-            match_count = len(matched.get("ids") or [])
-            if match_count == 0:
-                return []
-            candidate_k = min(max(n_results * 3, 20), match_count)
-        else:
-            candidate_k = min(max(n_results * 3, 20), total_count)
+        matched = collection.get(where=where_clause, include=["metadatas"])
+        matched_metas = matched.get("metadatas") or []
+        match_count = len(matched.get("ids") or [])
+        if match_count == 0:
+            return []
+        candidate_k = min(max(n_results * 3, 20), match_count)
+
+        lexical_doc_ids = list(dict.fromkeys(
+            str((m or {}).get("doc_id"))
+            for m in matched_metas
+            if (m or {}).get("embedding_model") == LEXICAL_HASH_MODEL and (m or {}).get("doc_id")
+        ))
+        all_lexical = bool(matched_metas) and all(
+            (m or {}).get("embedding_model") == LEXICAL_HASH_MODEL for m in matched_metas
+        )
+        if all_lexical:
+            return self._bm25_fallback_search(collection, query, n_results, where_clause, diverse_docs)
 
         try:
             query_embedding = self.embedding_fn.embed_batch([query])[0]
@@ -620,13 +681,12 @@ class VectorStoreManager:
         metas = (results.get("metadatas") or [[]])[0] or [{}] * len(docs)
         dists = (results.get("distances") or [[]])[0] or [0.0] * len(docs)
 
-        if not docs:
-            return []
-
         cutoff = RAG_DISTANCE_THRESHOLD if max_distance is None else max_distance
 
         candidates: list[dict] = []
         for cid, doc, meta, dist in zip(ids, docs, metas, dists):
+            if (meta or {}).get("embedding_model") == LEXICAL_HASH_MODEL:
+                continue
             dist_val = float(dist if dist is not None else 0.0)
             if dist_val <= cutoff:
                 candidates.append({
@@ -636,21 +696,27 @@ class VectorStoreManager:
                     "distance": dist_val,
                 })
 
+        if candidates:
+            lexical_texts = [
+                f"{c['metadata'].get('source', '')} {c['metadata'].get('section_title', '')} {c['text']}"
+                for c in candidates
+            ]
+            bm25_scores = compute_bm25_scores(query, lexical_texts)
+            has_bm25_signal = any(s > 0.0 for s in bm25_scores)
+
+            for cand, bm25 in zip(candidates, bm25_scores):
+                dense_sim = max(0.0, 1.0 - cand["distance"])
+                hybrid = (0.72 * dense_sim + 0.28 * bm25) if has_bm25_signal else dense_sim
+                cand["bm25"] = round(bm25, 4)
+                cand["score"] = round(hybrid, 4)
+
+        if lexical_doc_ids:
+            lex_where = _build_where_clause(lexical_doc_ids)
+            lex_candidates = self._bm25_fallback_search(collection, query, n_results, lex_where, diverse_docs)
+            candidates.extend(lex_candidates)
+
         if not candidates:
             return []
-
-        lexical_texts = [
-            f"{c['metadata'].get('source', '')} {c['metadata'].get('section_title', '')} {c['text']}"
-            for c in candidates
-        ]
-        bm25_scores = compute_bm25_scores(query, lexical_texts)
-        has_bm25_signal = any(s > 0.0 for s in bm25_scores)
-
-        for cand, bm25 in zip(candidates, bm25_scores):
-            dense_sim = max(0.0, 1.0 - cand["distance"])
-            hybrid = (0.72 * dense_sim + 0.28 * bm25) if has_bm25_signal else dense_sim
-            cand["bm25"] = round(bm25, 4)
-            cand["score"] = round(hybrid, 4)
 
         return self._select_results(candidates, n_results, diverse_docs)
 

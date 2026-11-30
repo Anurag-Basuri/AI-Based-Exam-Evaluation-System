@@ -13,7 +13,7 @@ import os
 from config import CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL
 from rag.chunker import split_structured
 from rag.loader import extract_text_from_url
-from rag.store import store
+from rag.store import LEXICAL_HASH_MODEL, compute_lexical_hash_embedding, store
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,20 @@ async def process_and_store_document(
 
         texts = [rec["text"] for rec in chunk_records]
         search_texts = [rec["search_text"] for rec in chunk_records]
+
+        # Compute dense embeddings via HF Router, falling back seamlessly to lexical-hash-384 + BM25 on 402/outage
+        used_embedding_model = EMBEDDING_MODEL
+        try:
+            embeddings = await asyncio.to_thread(store.embedding_fn.embed_batch, search_texts)
+        except Exception as embed_err:
+            logger.warning(
+                f"[Embedder] Dense HF embedding unavailable for '{original_name}' ({embed_err}); "
+                f"falling back to {LEXICAL_HASH_MODEL} + BM25 indexing."
+            )
+            embeddings = [compute_lexical_hash_embedding(t) for t in search_texts]
+            used_embedding_model = LEXICAL_HASH_MODEL
+
+        plain_embeddings = [[float(v) for v in emb] for emb in embeddings]
         metadatas = [
             {
                 "doc_id": doc_id,
@@ -63,13 +77,10 @@ async def process_and_store_document(
                 "section_title": rec["section_title"],
                 "has_code": rec["has_code"],
                 "has_table": rec["has_table"],
+                "embedding_model": used_embedding_model,
             }
             for rec in chunk_records
         ]
-
-        # Compute embeddings once from breadcrumb-enriched search_texts and reuse for both Chroma & MongoDB
-        embeddings = await asyncio.to_thread(store.embedding_fn.embed_batch, search_texts)
-        plain_embeddings = [[float(v) for v in emb] for emb in embeddings]
 
         def _persist_chunks() -> None:
             store.delete_document(classroom_id, doc_id)
@@ -83,7 +94,9 @@ async def process_and_store_document(
 
         await asyncio.to_thread(_persist_chunks)
 
-        logger.info(f"[Embedder] Successfully embedded {len(chunk_records)} chunks for {original_name}")
+        logger.info(
+            f"[Embedder] Successfully indexed {len(chunk_records)} chunks for {original_name} ({used_embedding_model})"
+        )
 
         serialized_chunks = [
             {
@@ -104,7 +117,7 @@ async def process_and_store_document(
             "chunk_count": len(chunk_records),
             "file_type": ext,
             "content_hash": content_hash,
-            "embedding_model": EMBEDDING_MODEL,
+            "embedding_model": used_embedding_model,
             "extracted_markdown": text,
             "chunks": serialized_chunks,
         }
