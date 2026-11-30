@@ -111,6 +111,7 @@ def _record_success(target: ProviderTarget) -> None:
         _target_cooldowns.pop(tid, None)
         entry = _target_health.setdefault(tid, {"successes": 0, "failures": 0})
         entry["status"] = "healthy"
+        entry["format_glitch_streak"] = 0
         entry["last_error"] = None
         entry["last_checked"] = time.time()
         entry["successes"] += 1
@@ -124,8 +125,14 @@ def _record_failure(target: ProviderTarget, err: Exception) -> Tuple[str, float]
     with _LOCK:
         entry = _target_health.setdefault(tid, {"successes": 0, "failures": 0})
         entry["failures"] += 1
-        prev_cd = _target_cooldowns.get(tid, {})
-        streak = int(prev_cd.get("streak", 0)) + 1
+        if label == "format_glitch":
+            fg_streak = int(entry.get("format_glitch_streak", 0)) + 1
+            entry["format_glitch_streak"] = fg_streak
+            streak = fg_streak
+        else:
+            entry["format_glitch_streak"] = 0
+            prev_cd = _target_cooldowns.get(tid, {})
+            streak = int(prev_cd.get("streak", 0)) + 1
 
         # Exponential backoff on repeated rate-limits/glitches, fixed cooldown on 402/404
         cooldown = min(300.0, base_cd * (2 ** min(streak - 1, 2))) if label in ("rate_limited", "transient_error") else base_cd
@@ -223,7 +230,13 @@ def _iter_active_candidates() -> list[Tuple[ProviderTarget, str]]:
         cached_label = _cached_llm[1] if _cached_llm else None
 
     if cached_label:
-        ready.sort(key=lambda pair: 0 if pair[0].provider == cached_label.split(":", 1)[0] else 1)
+        cached_provider = cached_label.split(":", 1)[0]
+        ready.sort(
+            key=lambda pair: (
+                0 if _target_id(pair[0].provider, pair[0].model) == cached_label
+                else (1 if pair[0].provider == cached_provider else 2)
+            )
+        )
 
     if ready:
         return ready

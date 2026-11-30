@@ -356,8 +356,12 @@ class VectorStoreManager:
         try:
             self.client.delete_collection(name=collection_name)
             logger.info(f"[Chroma] Deleted collection {collection_name}")
-        except ValueError:
-            pass
+        except Exception as err:
+            msg = str(err).lower()
+            if isinstance(err, ValueError) or type(err).__name__ == "NotFoundError" or "does not exist" in msg:
+                logger.info(f"[Chroma] Collection {collection_name} does not exist; nothing to delete")
+                return
+            raise
 
     def get_collection_stats(self, classroom_id: str) -> dict:
         """Return chunk count and distinct doc_ids currently present in ChromaDB."""
@@ -388,7 +392,18 @@ class VectorStoreManager:
             if not doc_id or not chunks:
                 continue
 
-            sorted_chunks = sorted(chunks, key=lambda c: c.get("chunkIndex", c.get("chunk_index", 0)))
+            def _safe_chunk_idx(chunk: dict, fallback: int = 0) -> int:
+                raw_idx = chunk.get("chunkIndex")
+                if raw_idx is None:
+                    raw_idx = chunk.get("chunk_index")
+                if raw_idx is None:
+                    return fallback
+                try:
+                    return int(raw_idx)
+                except (TypeError, ValueError):
+                    return fallback
+
+            sorted_chunks = sorted(chunks, key=lambda c: _safe_chunk_idx(c, 0))
             texts = [c.get("text", "") for c in sorted_chunks]
             search_texts = [c.get("searchText") or c.get("search_text") or c.get("text", "") for c in sorted_chunks]
             source_name = doc.get("originalName") or doc.get("original_name") or "unknown"
@@ -403,7 +418,7 @@ class VectorStoreManager:
                 embeddings_valid = False
 
             for idx, c in enumerate(sorted_chunks):
-                c_idx = int(c.get("chunkIndex", c.get("chunk_index", idx)))
+                c_idx = _safe_chunk_idx(c, idx)
                 metadatas.append({
                     "doc_id": doc_id,
                     "classroom_id": str(classroom_id),

@@ -12,6 +12,7 @@ Evaluation logic:
 
 import asyncio
 import logging
+import math
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -225,6 +226,15 @@ async def evaluate_answer(req: EvaluateRequest):
     def _validate_eval_payload(parsed: Any) -> dict:
         if not isinstance(parsed, dict) or "score" not in parsed:
             raise ValueError(f"Invalid evaluation JSON keys: {list(parsed.keys()) if isinstance(parsed, dict) else type(parsed)}")
+        raw_score = parsed.get("score")
+        if isinstance(raw_score, bool) or raw_score is None:
+            raise ValueError(f"Invalid non-numeric evaluation score: {raw_score!r}")
+        try:
+            num_score = float(raw_score)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Unparseable evaluation score: {raw_score!r}") from exc
+        if not math.isfinite(num_score):
+            raise ValueError(f"Non-finite evaluation score: {raw_score!r}")
         return parsed
 
     try:

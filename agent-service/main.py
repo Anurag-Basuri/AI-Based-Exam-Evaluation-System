@@ -109,8 +109,11 @@ async def health_check(probe: bool = False):
         (not p["configured"]) or p.get("status") in ("quota_exhausted", "auth_error", "model_unavailable")
         for p in providers
     )
-    if all_blocked and not active:
+    if all_blocked:
+        active = None
         status = "degraded"
+        if not error:
+            error = "All configured LLM providers are blocked (quota/auth/model error)."
     else:
         status = "healthy" if active else "degraded"
 
@@ -172,9 +175,9 @@ async def delete_embedding(req: DeleteEmbedRequest):
     from rag.store import store
     try:
         if req.doc_id:
-            store.delete_document(req.classroom_id, req.doc_id)
+            await asyncio.to_thread(store.delete_document, req.classroom_id, req.doc_id)
         else:
-            store.delete_collection(req.classroom_id)
+            await asyncio.to_thread(store.delete_collection, req.classroom_id)
         return {"status": "success"}
     except Exception as e:
         logger.error(f"Delete embed failed: {e}")
@@ -206,7 +209,7 @@ async def embedding_stats(classroom_id: str):
     """Inspect ChromaDB chunk counts and indexed doc_ids for a classroom."""
     from rag.store import store
     try:
-        return store.get_collection_stats(classroom_id)
+        return await asyncio.to_thread(store.get_collection_stats, classroom_id)
     except Exception as e:
         logger.error(f"Stats failed for classroom {classroom_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -271,7 +274,7 @@ async def get_session(session_id: str):
 async def restore_session(session_id: str, req: RestoreSessionRequest):
     """Restore an in-memory session snapshot from MongoDB after a service restart."""
     try:
-        state = session_manager.restore_session(session_id, req)
+        state = await asyncio.to_thread(session_manager.restore_session, session_id, req)
         return {
             "status": "success",
             "session_id": state["session_id"],

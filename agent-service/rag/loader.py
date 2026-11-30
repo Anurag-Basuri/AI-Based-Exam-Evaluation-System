@@ -926,6 +926,8 @@ def _extract_doc_fallback_by_magic(path: str, magic: str) -> str:
     """Route misnamed .doc / .docx files based on actual file signature."""
     if magic == "empty":
         raise ValueError("Document file is empty.")
+    if magic == "pdf":
+        return _extract_pdf(path)
     if magic == "zip":
         return _extract_docx(path)
     if magic == "ole2":
@@ -982,7 +984,11 @@ def _get_pptx_para_default_font(para_el: ET.Element, shape_el: ET.Element | None
                 return latin.get("typeface")
 
     if shape_el is not None:
-        lvl = int(ppr.get("lvl", "0")) + 1 if ppr is not None else 1
+        raw_lvl = ppr.get("lvl", "0") if ppr is not None else "0"
+        try:
+            lvl = int(raw_lvl) + 1
+        except (TypeError, ValueError):
+            lvl = 1
         lvl_tag = f"{{{_NS_A}}}lvl{min(9, max(1, lvl))}pPr"
         lst_style = shape_el.find(f".//{{{_NS_A}}}lstStyle")
         if lst_style is not None:
