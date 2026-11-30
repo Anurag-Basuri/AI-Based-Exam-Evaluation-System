@@ -115,12 +115,9 @@ export const useAgentSession = () => {
 
             // Use EventSource for refinement stream (same approach as generate)
             const token = _getToken();
-            
-            // First, send the message via POST
-            await axiosInstance.post(`/api/v1/agent/sessions/${sessionId}/message`, { content });
 
-            // The POST response is itself an SSE stream proxied by the Node backend
-            // But since we can't use EventSource with POST, we use fetch with ReadableStream
+            // POST response is itself an SSE stream proxied by the Node backend;
+            // use fetch with ReadableStream (EventSource only supports GET).
             const res = await fetch(`${API_BASE_URL}/api/v1/agent/sessions/${sessionId}/message`, {
                 method: 'POST',
                 headers: {
@@ -142,7 +139,7 @@ export const useAgentSession = () => {
                 const { value, done } = await reader.read();
                 if (done) break;
                 
-                buffer += decoder.decode(value, { stream: true });
+                buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
                 
                 // Parse SSE format: "event: <type>\ndata: <json>\n\n"
                 const events = buffer.split('\n\n');
@@ -153,16 +150,17 @@ export const useAgentSession = () => {
                     
                     const lines = eventBlock.split('\n');
                     let eventType = '';
-                    let eventData = '';
+                    const dataLines = [];
                     
                     for (const line of lines) {
                         if (line.startsWith('event:')) {
                             eventType = line.slice(6).trim();
                         } else if (line.startsWith('data:')) {
-                            eventData = line.slice(5).trim();
+                            dataLines.push(line.slice(5).trim());
                         }
                     }
                     
+                    const eventData = dataLines.join('\n');
                     if (!eventData) continue;
                     
                     try {

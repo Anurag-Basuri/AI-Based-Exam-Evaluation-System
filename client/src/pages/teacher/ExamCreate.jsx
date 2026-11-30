@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ExamForm from '../../components/forms/ExamForm.jsx';
+import ClassroomMaterialSelector from '../../components/forms/ClassroomMaterialSelector.jsx';
 import QuestionForm from '../../components/questions/QuestionForm.jsx';
 import {
 	safeApiCall,
@@ -135,6 +136,8 @@ const ExamCreate = () => {
 		expectedLength: 20,
 		customInstructions: '',
 	});
+	const [classroomId, setClassroomId] = useState('');
+	const [sourceMaterials, setSourceMaterials] = useState([]);
 
 	// Step 2: question bank + selection + inline create
 	const [loadingQ, setLoadingQ] = useState(false);
@@ -298,6 +301,8 @@ const ExamCreate = () => {
 				startTime: toISO(details.startTime),
 				endTime: toISO(details.endTime),
 				questionIds: Array.from(selectedIds),
+				classroomId: classroomId || null,
+				sourceMaterials,
 				aiPolicy: {
 					...aiPolicy,
 					expectedLength: Number(aiPolicy.expectedLength),
@@ -382,6 +387,21 @@ const ExamCreate = () => {
 							onAiPolicyChange={setAiPolicy}
 							isDark={isDark}
 						/>
+						<div className="mt-6 pt-6 border-t border-gray-200 dark:border-gray-800">
+							<ClassroomMaterialSelector
+								classroomId={classroomId}
+								onClassroomChange={newId => {
+									setClassroomId(newId);
+									setSourceMaterials([]);
+								}}
+								selectedMaterials={sourceMaterials}
+								onMaterialsChange={setSourceMaterials}
+								allowUnlinked
+								disabled={saving}
+								label="Strict-RAG Course Materials (Optional)"
+								helperText="Link a classroom and its uploaded study materials so subjective answers are strictly graded against course notes."
+							/>
+						</div>
 						<div className="flex justify-end gap-3 mt-8 pt-6 border-t border-gray-200 dark:border-gray-800">
 							<button 
 								onClick={handleNext} 
@@ -583,6 +603,16 @@ const ExamCreate = () => {
 								<span className="text-sm font-semibold text-gray-500 dark:text-gray-400">Questions</span>
 								<span className="text-sm font-bold text-indigo-600 dark:text-indigo-400 text-right">
 									{selectedIds.size} selected ({totalMarks} marks)
+								</span>
+							</div>
+							<div className="flex justify-between py-3 border-b border-gray-200 dark:border-gray-700 last:border-0">
+								<span className="text-sm font-semibold text-gray-500 dark:text-gray-400">RAG Grounding</span>
+								<span className="text-sm font-bold text-gray-900 dark:text-white text-right">
+									{classroomId
+										? sourceMaterials.length > 0
+											? `${sourceMaterials.length} reference file(s) linked`
+											: 'All indexed files in classroom'
+										: 'Reference answer only'}
 								</span>
 							</div>
 						</div>

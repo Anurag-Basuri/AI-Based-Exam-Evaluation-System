@@ -180,6 +180,8 @@ const normalizeExam = e => {
 		status: rawStatus,
 		derivedStatus,
 		searchId: e?.searchId ?? e?.search_id ?? '',
+		startTime: e?.startTime ?? null,
+		endTime: e?.endTime ?? null,
 		startAt: formatDate(e?.startTime || e?.startAt),
 		endAt: formatDate(e?.endTime || e?.endAt),
 		startMs: startMs ?? null,
@@ -191,6 +193,10 @@ const normalizeExam = e => {
 		totalMarks: e?.totalMarks ?? 0,
 		publishedAt: formatDate(e?.publishedAt),
 		autoPublishResults: !!e?.autoPublishResults,
+		aiPolicy: e?.aiPolicy ?? null,
+		classroomId: e?.classroomId ? String(e.classroomId?._id ?? e.classroomId) : '',
+		sourceMaterials: Array.isArray(e?.sourceMaterials) ? e.sourceMaterials.map(String) : [],
+		generatedBy: e?.generatedBy ?? 'manual',
 	};
 };
 

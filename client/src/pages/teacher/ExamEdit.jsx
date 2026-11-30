@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import ExamForm from '../../components/forms/ExamForm.jsx';
+import ClassroomMaterialSelector from '../../components/forms/ClassroomMaterialSelector.jsx';
 import QuestionForm from '../../components/questions/QuestionForm.jsx';
 import {
 	safeApiCall,
@@ -88,6 +89,8 @@ const ExamEdit = () => {
 		expectedLength: 20,
 		customInstructions: '',
 	});
+	const [classroomId, setClassroomId] = useState('');
+	const [sourceMaterials, setSourceMaterials] = useState([]);
 
 	const [questions, setQuestions] = useState([]);
 	const [selectedIds, setSelectedIds] = useState(new Set());
@@ -122,6 +125,8 @@ const ExamEdit = () => {
 				expectedLength: exam.aiPolicy?.expectedLength || 20,
 				customInstructions: exam.aiPolicy?.customInstructions || '',
 			});
+			setClassroomId(exam.classroomId || '');
+			setSourceMaterials(Array.isArray(exam.sourceMaterials) ? exam.sourceMaterials : []);
 			setStatus(exam.status);
 			setSelectedIds(new Set((exam.questions || []).map(q => q._id || q)));
 			
@@ -208,6 +213,8 @@ const ExamEdit = () => {
 				startTime: toISO(details.startTime),
 				endTime: toISO(details.endTime),
 				autoPublishResults: details.autoPublishResults,
+				classroomId: classroomId || null,
+				sourceMaterials,
 				aiPolicy: {
 					...aiPolicy,
 					expectedLength: Number(aiPolicy.expectedLength),
@@ -325,6 +332,21 @@ const ExamEdit = () => {
 							onAiPolicyChange={setAiPolicy}
 							isDark={isDark}
 						/>
+						<div className="mt-6 pt-6 border-t border-gray-200 dark:border-gray-800">
+							<ClassroomMaterialSelector
+								classroomId={classroomId}
+								onClassroomChange={newId => {
+									setClassroomId(newId);
+									setSourceMaterials([]);
+								}}
+								selectedMaterials={sourceMaterials}
+								onMaterialsChange={setSourceMaterials}
+								allowUnlinked
+								disabled={saving || isLocked}
+								label="Strict-RAG Course Materials (Optional)"
+								helperText="Course materials used by AI to ground strict evaluation of subjective answers."
+							/>
+						</div>
 					</Section>
 				</div>
 

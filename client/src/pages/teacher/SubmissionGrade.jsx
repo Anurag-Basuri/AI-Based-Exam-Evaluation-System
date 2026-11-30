@@ -112,6 +112,10 @@ const AiInsight = ({ meta }) => {
 		(meta.rubric_breakdown && meta.rubric_breakdown.length > 0) ||
 		(meta.keywords_matched && meta.keywords_matched.length > 0) ||
 		(meta.penalties_applied && meta.penalties_applied.length > 0) ||
+		(meta.used_docs && meta.used_docs.length > 0) ||
+		(meta.citations && meta.citations.length > 0) ||
+		meta.strict_mode ||
+		meta.insufficient_context ||
 		meta.fallback;
 
 	if (!hasContent) return null;
@@ -166,6 +170,28 @@ const AiInsight = ({ meta }) => {
 						className="overflow-hidden"
 					>
 						<div className="p-4 pt-0 border-t border-indigo-500/10">
+							{meta.strict_mode && (
+								<div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+									<span className="font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+										Mode: {meta.strict_mode}
+									</span>
+									{meta.provider && (
+										<span className="font-medium text-[var(--text-muted)]">
+											Provider: {meta.provider}
+										</span>
+									)}
+								</div>
+							)}
+							{renderList(
+								'Referenced Study Materials',
+								meta.used_docs,
+								'text-indigo-600 dark:text-indigo-400',
+							)}
+							{meta.citations?.[0]?.quote && (
+								<div className="mt-3 p-3 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text-muted)] italic">
+									&ldquo;{meta.citations[0].quote}&rdquo;
+								</div>
+							)}
 							{renderList('Rubric Breakdown', meta.rubric_breakdown)}
 							{renderList(
 								'Keywords Matched',

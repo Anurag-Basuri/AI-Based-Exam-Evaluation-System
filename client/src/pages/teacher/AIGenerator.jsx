@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useToast } from '../../components/ui/Toaster';
 import * as TeacherSvc from '../../services/teacherServices';
 import AgentChat from '../../components/AgentChat';
+import ClassroomMaterialSelector from '../../components/forms/ClassroomMaterialSelector.jsx';
 import PageHeader from '../../components/ui/PageHeader.jsx';
-import { Cpu, ArrowLeft, BookOpen, AlertTriangle, Sparkles, Clock, Hash, BarChart3, Award } from 'lucide-react';
+import { Cpu, ArrowLeft, AlertTriangle, Sparkles, Clock, Hash, BarChart3, Award } from 'lucide-react';
 
 // Question limits
 const LIMITS = { total: 30, mcq: 30, subjective: 10 };
@@ -19,8 +20,9 @@ export default function AIGenerator() {
     const [step, setStep] = useState(1); // 1: config, 2: chat
     const [config, setConfig] = useState({
         classroomId: '',
+        selectedMaterials: [],
         title: 'Midterm Exam',
-        topicFocus: 'Chapter 1 to 3',
+        topicFocus: '',
         totalQuestions: 5,
         mcqCount: 3,
         difficulty: 'medium',
@@ -125,23 +127,17 @@ export default function AIGenerator() {
                             </div>
 
                             <form onSubmit={handleStart} className="space-y-6">
-                                {/* Classroom Select */}
-                                <div className="space-y-2">
-                                    <label className="text-sm font-bold text-[var(--text)] flex items-center gap-1.5">
-                                        <BookOpen className="w-4 h-4 text-indigo-500" /> Classroom Context
-                                    </label>
-                                    <select
-                                        value={config.classroomId}
-                                        onChange={e => setConfig({...config, classroomId: e.target.value})}
-                                        className={selectCls}
-                                        disabled={loadingClassrooms}
-                                    >
-                                        {classrooms.map(c => (
-                                            <option key={c._id} value={c._id}>{c.name}</option>
-                                        ))}
-                                    </select>
-                                    <p className="text-xs text-[var(--text-muted)] font-medium">The AI will read the materials uploaded in this classroom to generate questions.</p>
-                                </div>
+                                {/* Classroom + Material Select */}
+                                <ClassroomMaterialSelector
+                                    classroomId={config.classroomId}
+                                    classrooms={loadingClassrooms ? null : classrooms}
+                                    onClassroomChange={newId => setConfig(prev => ({ ...prev, classroomId: newId, selectedMaterials: [] }))}
+                                    selectedMaterials={config.selectedMaterials}
+                                    onMaterialsChange={ids => setConfig(prev => ({ ...prev, selectedMaterials: ids }))}
+                                    autoSelectCompleted
+                                    label="Classroom & Study Materials"
+                                    helperText="Pick specific study files for generation & Strict-RAG evaluation (leave all selected for full classroom coverage)."
+                                />
 
                                 {/* Title + Topic */}
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -156,13 +152,13 @@ export default function AIGenerator() {
                                         />
                                     </div>
                                     <div className="space-y-2">
-                                        <label className="text-sm font-bold text-[var(--text)]">Topic Focus</label>
+                                        <label className="text-sm font-bold text-[var(--text)]">Topic Focus <span className="text-xs font-normal text-[var(--text-muted)]">(optional)</span></label>
                                         <input
                                             type="text"
                                             value={config.topicFocus}
                                             onChange={e => setConfig({...config, topicFocus: e.target.value})}
+                                            placeholder="Leave blank for balanced coverage, or e.g. Regression Metrics"
                                             className={inputCls}
-                                            required
                                         />
                                     </div>
                                 </div>
