@@ -154,8 +154,16 @@ export default function TeacherClassroomDetails() {
 		}
 	};
 
+	const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.txt'];
+
 	const uploadFile = useCallback(async file => {
 		if (!file) return;
+
+		const ext = '.' + file.name.split('.').pop().toLowerCase();
+		if (!ALLOWED_EXTENSIONS.includes(ext)) {
+			addToast(`File type "${ext}" is not allowed. Allowed: PDF, DOC, DOCX, PPT, PPTX, TXT.`, 'error');
+			return;
+		}
 
 		if (file.size > 10 * 1024 * 1024) {
 			addToast('File size must be less than 10MB', 'error');
@@ -455,6 +463,7 @@ export default function TeacherClassroomDetails() {
 								type="file"
 								ref={fileInputRef}
 								onChange={handleFileSelect}
+								accept=".pdf,.doc,.docx,.ppt,.pptx,.txt"
 								className="hidden"
 							/>
 							
@@ -488,7 +497,7 @@ export default function TeacherClassroomDetails() {
 									<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800/80 px-3 py-1.5 rounded-lg">
 										<span>10MB MAX</span>
 										<span>•</span>
-										<span>PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, Images, ZIP</span>
+										<span>PDF, DOC, DOCX, PPT, PPTX, TXT</span>
 									</div>
 								</div>
 							)}

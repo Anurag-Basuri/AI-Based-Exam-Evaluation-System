@@ -136,14 +136,17 @@ async def embed_document(req: EmbedRequest):
 
 class DeleteEmbedRequest(BaseModel):
     classroom_id: str
-    doc_id: str
+    doc_id: Optional[str] = None
 
 @app.delete("/embed")
 async def delete_embedding(req: DeleteEmbedRequest):
-    """Remove a document's embeddings from ChromaDB."""
+    """Remove a document's embeddings (or entire classroom collection) from ChromaDB."""
     from rag.store import store
     try:
-        store.delete_document(req.classroom_id, req.doc_id)
+        if req.doc_id:
+            store.delete_document(req.classroom_id, req.doc_id)
+        else:
+            store.delete_collection(req.classroom_id)
         return {"status": "success"}
     except Exception as e:
         logger.error(f"Delete embed failed: {e}")

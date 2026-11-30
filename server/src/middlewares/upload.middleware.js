@@ -5,24 +5,16 @@ import { ApiError } from '../utils/ApiError.js';
 
 // Allowed MIME types for study materials
 const ALLOWED_MIME_TYPES = new Set([
-	// Documents
+	// PDF
 	'application/pdf',
+	// Word (DOC & DOCX)
 	'application/msword',
 	'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+	// PowerPoint (PPT & PPTX)
 	'application/vnd.ms-powerpoint',
 	'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-	'application/vnd.ms-excel',
-	'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+	// Plain text
 	'text/plain',
-	'text/csv',
-	// Images
-	'image/jpeg',
-	'image/png',
-	'image/gif',
-	'image/webp',
-	// Archives
-	'application/zip',
-	'application/x-zip-compressed',
 ]);
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
@@ -58,7 +50,7 @@ const materialFileFilter = (_req, file, cb) => {
 		cb(
 			new ApiError(
 				400,
-				`File type "${file.mimetype}" is not allowed. Allowed: PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, CSV, images (JPG/PNG/GIF/WEBP), ZIP.`,
+				`File type "${file.mimetype}" is not allowed. Allowed types: PDF, DOC, DOCX, PPT, PPTX, TXT.`,
 			),
 			false,
 		);

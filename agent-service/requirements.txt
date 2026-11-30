@@ -13,6 +13,10 @@ langgraph>=0.2.0
 # Vector store
 chromadb>=0.5.0
 
-# Document loaders (direct, no langchain-community)
-pypdf>=4.0.0
+# Document loaders (lightweight, pure/C-based, safe for 512MB RAM)
+pymupdf>=1.26.6,<2.0
+pymupdf4llm>=0.2.0,<0.3.0
 python-docx>=1.1.0
+python-pptx>=1.0.0
+olefile>=0.47
+legacy-doc>=0.2.1
