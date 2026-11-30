@@ -3,7 +3,8 @@ import IORedis from 'ioredis';
 import Submission from '../models/submission.model.js';
 import Exam from '../models/exam.model.js';
 import Question from '../models/question.model.js';
-import { evaluateAnswer } from './evaluation.service.js';
+import { evaluateAnswer, resolveExamRagContext } from './evaluation.service.js';
+import { ensureClassroomHydrated } from './knowledge.service.js';
 
 // Configuration
 const MAX_CONCURRENT = Number(process.env.EVAL_MAX_CONCURRENT || 3);
@@ -50,7 +51,20 @@ export function setSocketRef(io) {
 // This function is UNCHANGED — it is the pure business logic.
 export async function evaluateSubmissionAnswers(submission) {
 	console.log(`[JOB_QUEUE] Starting answer evaluation for submission ID: ${submission._id}`);
-	const examDoc = await Exam.findById(submission.exam).select('title aiPolicy agentSessionId generatedBy');
+	const examDoc = await Exam.findById(submission.exam)
+		.select('title aiPolicy agentSessionId generatedBy classroomId sourceMaterials')
+		.lean();
+
+	if (examDoc) {
+		const { classroomId, allowedDocIds } = await resolveExamRagContext(examDoc);
+		examDoc.classroomId = classroomId;
+		examDoc.sourceMaterials = allowedDocIds;
+		if (classroomId) {
+			await ensureClassroomHydrated(classroomId, allowedDocIds).catch(err => {
+				console.warn('[JOB_QUEUE] Vector cache hydration warning:', err.message);
+			});
+		}
+	}
 
 	const evaluations = await Promise.all(
 		submission.answers.map(async ans => {

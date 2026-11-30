@@ -39,6 +39,23 @@ const EvaluationMetaSchema = new mongoose.Schema(
 		path: {
 			type: String,
 		},
+		strict_mode: {
+			type: String,
+		},
+		provider: {
+			type: String,
+		},
+		used_docs: {
+			type: [String],
+			default: undefined,
+		},
+		citations: {
+			type: Array,
+			default: undefined,
+		},
+		insufficient_context: {
+			type: Boolean,
+		},
 		truncatedInput: {
 			type: Boolean,
 		},

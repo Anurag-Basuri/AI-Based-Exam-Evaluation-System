@@ -67,8 +67,12 @@ export const create = async (data, teacherId) => {
 		startTime,
 		endTime,
 		aiPolicy,
+		classroomId: classroomId || null,
+		sourceMaterials: Array.isArray(sourceMaterials) ? sourceMaterials.map(String).filter(Boolean) : [],
 		instructions,
 		autoPublishResults,
+		classroomId,
+		sourceMaterials,
 	} = data;
 
 	if (!title || !duration || !startTime || !endTime) {
@@ -103,6 +107,8 @@ export const create = async (data, teacherId) => {
 		createdBy: teacherId,
 		status: 'draft',
 		aiPolicy,
+		classroomId: classroomId || null,
+		sourceMaterials: Array.isArray(sourceMaterials) ? sourceMaterials.map(String).filter(Boolean) : [],
 		instructions,
 		autoPublishResults,
 		totalMarks: questions.reduce((sum, q) => sum + (q.max_marks || 0), 0),
@@ -292,7 +298,7 @@ export const update = async (examId, teacherId, updates) => {
 		throw ApiError.Forbidden('Only draft exams can be fully edited. For scheduled exams, you can only reschedule.');
 	}
 
-	const { title, description, duration, startTime, endTime, aiPolicy, instructions, autoPublishResults } = updates;
+	const { title, description, duration, startTime, endTime, aiPolicy, instructions, autoPublishResults, classroomId, sourceMaterials } = updates;
 	if (title !== undefined) exam.title = title;
 	if (description !== undefined) exam.description = description;
 	if (duration !== undefined) exam.duration = duration;
@@ -301,6 +307,10 @@ export const update = async (examId, teacherId, updates) => {
 	if (aiPolicy !== undefined) exam.aiPolicy = aiPolicy;
 	if (instructions !== undefined) exam.instructions = instructions;
 	if (autoPublishResults !== undefined) exam.autoPublishResults = autoPublishResults;
+	if (classroomId !== undefined) exam.classroomId = classroomId || null;
+	if (sourceMaterials !== undefined) {
+		exam.sourceMaterials = Array.isArray(sourceMaterials) ? sourceMaterials.map(String).filter(Boolean) : [];
+	}
 
 	await exam.save({ validateBeforeSave: true });
 	invalidate(KEYS.examById(examId));
@@ -441,6 +451,8 @@ export const duplicate = async (examId, teacherId) => {
 		createdBy: teacherId,
 		status: 'draft',
 		aiPolicy: src.aiPolicy,
+		classroomId: src.classroomId || null,
+		sourceMaterials: Array.isArray(src.sourceMaterials) ? src.sourceMaterials : [],
 		autoPublishResults: src.autoPublishResults,
 	});
 	await copy.save();

@@ -146,6 +146,15 @@ const examSchema = new mongoose.Schema(
 			trim: true,
 		},
 		aiPolicy: { type: AiPolicySchema, default: undefined },
+		classroomId: {
+			type: mongoose.Schema.Types.ObjectId,
+			ref: 'Classroom',
+			default: null,
+		},
+		sourceMaterials: {
+			type: [String],
+			default: [],
+		},
 		generatedBy: {
 			type: String,
 			enum: ['manual', 'ai'],

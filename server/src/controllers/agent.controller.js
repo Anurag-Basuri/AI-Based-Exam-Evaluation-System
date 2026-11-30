@@ -2,45 +2,178 @@ import axios from 'axios';
 import { AgentSession } from '../models/agentSession.model.js';
 import Exam from '../models/exam.model.js';
 import Question from '../models/question.model.js';
+import { ensureClassroomHydrated } from '../services/knowledge.service.js';
 
 const AGENT_SERVICE_URL = process.env.AGENT_SERVICE_URL || 'http://localhost:8001';
+
+/**
+ * Ensure ChromaDB has vectors for this classroom and restore Python's in-memory session
+ * from MongoDB if the agent-service restarted since the session was created.
+ */
+async function ensurePythonSession(session) {
+	if (!session) return null;
+
+	const docIds =
+		Array.isArray(session.usedDocIds) && session.usedDocIds.length > 0
+			? session.usedDocIds
+			: session.config?.selectedMaterials || [];
+
+	await ensureClassroomHydrated(session.classroomId, docIds).catch(err => {
+		console.warn('[Agent] Pre-session hydration warning:', err.message);
+	});
+
+	try {
+		const res = await axios.get(`${AGENT_SERVICE_URL}/sessions/${session.sessionId}`, {
+			timeout: 10000,
+		});
+		return res.data;
+	} catch (err) {
+		if (err.response?.status !== 404) {
+			throw err;
+		}
+		const restoreRes = await axios.post(
+			`${AGENT_SERVICE_URL}/sessions/${session.sessionId}/restore`,
+			{
+				classroom_id: String(session.classroomId),
+				teacher_id: String(session.teacherId),
+				config: session.config || {},
+				draft: Array.isArray(session.draft) ? session.draft : [],
+				messages: Array.isArray(session.messages) ? session.messages : [],
+				used_doc_ids: Array.isArray(session.usedDocIds) ? session.usedDocIds : [],
+				used_chunk_ids: Array.isArray(session.usedChunkIds) ? session.usedChunkIds : [],
+			},
+			{ timeout: 15000 },
+		);
+		return restoreRes.data;
+	}
+}
+
+/**
+ * Pipe an SSE stream directly to the Express response without buffering delay,
+ * while inspecting `complete` events to persist draft & source provenance in MongoDB.
+ */
+function pipeSseAndPersist(pythonStream, res, sessionId, agentReplyMessage = null) {
+	let sseBuffer = '';
+
+	const inspectBlock = async block => {
+		const lines = block.split('\n');
+		let eventType = '';
+		const dataLines = [];
+
+		for (const line of lines) {
+			if (line.startsWith('event:')) {
+				eventType = line.slice(6).trim();
+			} else if (line.startsWith('data:')) {
+				dataLines.push(line.slice(5).trim());
+			}
+		}
+
+		if (eventType !== 'complete' || dataLines.length === 0) return;
+
+		try {
+			const payload = JSON.parse(dataLines.join('\n'));
+			const draft = Array.isArray(payload) ? payload : payload.questions || [];
+			const usedDocIds = Array.isArray(payload.used_doc_ids) ? payload.used_doc_ids.map(String) : [];
+			const usedChunkIds = Array.isArray(payload.used_chunk_ids) ? payload.used_chunk_ids.map(String) : [];
+
+			const updateOp = {
+				$set: {
+					draft,
+					usedDocIds,
+					usedChunkIds,
+				},
+			};
+			if (agentReplyMessage) {
+				updateOp.$push = {
+					messages: { role: 'agent', content: agentReplyMessage },
+				};
+			}
+
+			await AgentSession.findOneAndUpdate({ sessionId }, updateOp);
+		} catch (persistErr) {
+			console.warn('[Agent] Failed to persist SSE completion snapshot:', persistErr.message);
+		}
+	};
+
+	pythonStream.on('data', chunk => {
+		res.write(chunk);
+		sseBuffer += chunk.toString('utf8').replace(/\r\n/g, '\n');
+
+		const blocks = sseBuffer.split('\n\n');
+		sseBuffer = blocks.pop() || '';
+		for (const block of blocks) {
+			if (block.trim()) {
+				inspectBlock(block);
+			}
+		}
+	});
+
+	pythonStream.on('end', () => {
+		if (sseBuffer.trim()) {
+			inspectBlock(sseBuffer);
+		}
+		res.end();
+	});
+
+	pythonStream.on('error', err => {
+		console.error('[Agent] Upstream SSE stream error:', err.message);
+		if (!res.writableEnded) {
+			res.end();
+		}
+	});
+}
 
 export const createAgentSession = async (req, res) => {
 	try {
 		const { classroomId, config } = req.body;
-		const teacherId = req.user.id; // Provided by auth middleware
+		const teacherId = req.userDoc?._id || req.user?.id;
 
-		// 1. Ask Python service to initialize a session
-		// Added retry logic to handle Render's free tier cold starts (up to 50 seconds)
+		// Ensure ChromaDB cache is warm in Python (restoring from MongoDB if restarted)
+		if (classroomId) {
+			await ensureClassroomHydrated(classroomId, config?.selectedMaterials || []).catch(err => {
+				console.warn('[Agent] Hydration before createSession warning:', err.message);
+			});
+		}
+
+		// Ask Python service to initialize a session (with retry for Render cold starts)
 		let pythonResponse;
 		let retries = 6;
 		while (retries > 0) {
 			try {
-				pythonResponse = await axios.post(`${AGENT_SERVICE_URL}/sessions`, {
-					classroom_id: classroomId,
-					teacher_id: teacherId,
-					config: config,
-				}, { timeout: 25000 });
-				break; // Success
+				pythonResponse = await axios.post(
+					`${AGENT_SERVICE_URL}/sessions`,
+					{
+						classroom_id: classroomId,
+						teacher_id: String(teacherId),
+						config: config,
+					},
+					{ timeout: 25000 },
+				);
+				break;
 			} catch (err) {
-				const isColdStartError = err.response?.status === 502 || err.response?.status === 504 || err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED';
-				
+				const isColdStartError =
+					err.response?.status === 502 ||
+					err.response?.status === 504 ||
+					err.code === 'ECONNREFUSED' ||
+					err.code === 'ETIMEDOUT' ||
+					err.code === 'ECONNABORTED';
+
 				if (isColdStartError) {
-					console.warn(`Agent service cold start detected (${err.message}). Retrying... (${retries - 1} attempts left)`);
+					console.warn(
+						`Agent service cold start detected (${err.message}). Retrying... (${retries - 1} attempts left)`,
+					);
 					retries--;
 					if (retries === 0) throw err;
-					// Wait 8 seconds before retrying
 					await new Promise(resolve => setTimeout(resolve, 8000));
 				} else {
-					throw err; // Re-throw other errors
+					throw err;
 				}
 			}
 		}
 
 		const sessionId = pythonResponse.data.session_id;
 
-		// 2. Save session reference in our DB
-		const session = await AgentSession.create({
+		await AgentSession.create({
 			sessionId,
 			teacherId,
 			classroomId,
@@ -58,7 +191,7 @@ export const createAgentSession = async (req, res) => {
 	}
 };
 
-// Proxies the SSE stream from Python to the client
+// Proxies the SSE stream from Python to the client and persists completed draft to MongoDB
 export const streamSession = async (req, res) => {
 	const { sessionId } = req.params;
 
@@ -67,14 +200,15 @@ export const streamSession = async (req, res) => {
 			method: 'get',
 			url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/generate/stream`,
 			responseType: 'stream',
-			timeout: 120000, // 2 minutes for generation
+			timeout: 120000,
 		});
 
 		res.setHeader('Content-Type', 'text/event-stream');
 		res.setHeader('Cache-Control', 'no-cache');
 		res.setHeader('Connection', 'keep-alive');
+		res.flushHeaders?.();
 
-		response.data.pipe(res);
+		pipeSseAndPersist(response.data, res, sessionId);
 	} catch (error) {
 		console.error('Stream Session Error:', error.message);
 		res.status(500).json({ success: false, message: 'Failed to stream agent session' });
@@ -85,20 +219,29 @@ export const getSessionState = async (req, res) => {
 	const { sessionId } = req.params;
 
 	try {
-		// Get messages from local DB
 		const session = await AgentSession.findOne({ sessionId });
 		if (!session) {
 			return res.status(404).json({ success: false, message: 'Session not found in DB' });
 		}
 
-		// Get latest draft from Python service
-		const pythonResponse = await axios.get(`${AGENT_SERVICE_URL}/sessions/${sessionId}`);
-		const draft = pythonResponse.data.draft || pythonResponse.data.questions || [];
+		let draft = Array.isArray(session.draft) ? session.draft : [];
+		let usedDocIds = Array.isArray(session.usedDocIds) ? session.usedDocIds : [];
+
+		try {
+			const pyData = await ensurePythonSession(session);
+			if (pyData) {
+				draft = pyData.draft || pyData.questions || draft;
+				usedDocIds = pyData.used_doc_ids || usedDocIds;
+			}
+		} catch (pyErr) {
+			console.warn('[Agent] Using MongoDB draft fallback in getSessionState:', pyErr.message);
+		}
 
 		res.status(200).json({
 			success: true,
-			draft: draft,
+			draft,
 			messages: session.messages || [],
+			usedDocIds,
 		});
 	} catch (error) {
 		console.error('Get Session State Error:', error.message);
@@ -111,27 +254,32 @@ export const sendMessageToAgent = async (req, res) => {
 	const { content } = req.body;
 
 	try {
-		// Update our DB asynchronously (no need to block)
-		AgentSession.findOneAndUpdate(
+		const session = await AgentSession.findOneAndUpdate(
 			{ sessionId },
-			{
-				$push: { messages: { role: 'teacher', content } },
-			},
-		).catch(err => console.error('Failed to log teacher message:', err));
+			{ $push: { messages: { role: 'teacher', content } } },
+			{ new: false },
+		);
+
+		if (session) {
+			await ensurePythonSession(session).catch(err => {
+				console.warn('[Agent] Session restore before refine warning:', err.message);
+			});
+		}
 
 		const response = await axios({
 			method: 'post',
 			url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/message`,
 			data: { content },
 			responseType: 'stream',
-			timeout: 120000, // 2 minutes for refinement
+			timeout: 120000,
 		});
 
 		res.setHeader('Content-Type', 'text/event-stream');
 		res.setHeader('Cache-Control', 'no-cache');
 		res.setHeader('Connection', 'keep-alive');
+		res.flushHeaders?.();
 
-		response.data.pipe(res);
+		pipeSseAndPersist(response.data, res, sessionId, 'Draft updated.');
 	} catch (error) {
 		console.error('Send Message Error:', error.message);
 		res.status(500).json({ success: false, message: 'Failed to send message to agent' });
@@ -143,21 +291,30 @@ export const saveDraftAsExam = async (req, res) => {
 	const teacherId = req.userDoc?._id || req.user?.id;
 
 	try {
-		// 1. Get the final draft from Python
-		const pythonResponse = await axios.get(`${AGENT_SERVICE_URL}/sessions/${sessionId}`);
-		const draft = pythonResponse.data.draft;
-
-		if (!draft || draft.length === 0) {
-			return res.status(400).json({ success: false, message: 'No draft questions found' });
-		}
-
-		// 2. Get the session details from our DB
 		const session = await AgentSession.findOne({ sessionId });
 		if (!session) {
 			return res.status(404).json({ success: false, message: 'Session not found in DB' });
 		}
 
-		// 3. Enforce question limits
+		let draft = Array.isArray(session.draft) ? session.draft : [];
+		let usedDocIds = Array.isArray(session.usedDocIds) ? session.usedDocIds : [];
+
+		try {
+			const pyData = await ensurePythonSession(session);
+			if (pyData?.draft?.length > 0) {
+				draft = pyData.draft;
+			}
+			if (Array.isArray(pyData?.used_doc_ids) && pyData.used_doc_ids.length > 0) {
+				usedDocIds = pyData.used_doc_ids;
+			}
+		} catch (pyErr) {
+			console.warn('[Agent] Using MongoDB draft snapshot for saveDraftAsExam:', pyErr.message);
+		}
+
+		if (!draft || draft.length === 0) {
+			return res.status(400).json({ success: false, message: 'No draft questions found' });
+		}
+
 		const LIMITS = { total: 30, mcq: 30, subjective: 10 };
 		const mcqQuestions = draft.filter(q => q.type === 'multiple-choice');
 		const subQuestions = draft.filter(q => q.type === 'subjective');
@@ -172,24 +329,24 @@ export const saveDraftAsExam = async (req, res) => {
 			return res.status(400).json({ success: false, message: `Maximum ${LIMITS.subjective} subjective questions allowed (got ${subQuestions.length})` });
 		}
 
-		// 4. Create the questions with proper field names and normalization
 		let totalMarks = 0;
 		const questionIds = [];
 
 		for (const q of draft) {
-			const marks = q.max_marks || q.marks || (q.type === 'multiple-choice'
-				? (session.config?.marksPerMcq || 1)
-				: (session.config?.marksPerSubjective || 5));
+			const marks =
+				q.max_marks ||
+				q.marks ||
+				(q.type === 'multiple-choice'
+					? session.config?.marksPerMcq || 1
+					: session.config?.marksPerSubjective || 5);
 			totalMarks += marks;
 
-			// Normalize MCQ options: ensure isCorrect field exists
 			let options = [];
 			if (q.type === 'multiple-choice' && Array.isArray(q.options)) {
 				options = q.options.map(opt => ({
 					text: opt.text || opt.option || opt.label || String(opt),
 					isCorrect: !!(opt.isCorrect ?? opt.is_correct ?? opt.correct ?? false),
 				}));
-				// Ensure at least one correct option
 				if (!options.some(o => o.isCorrect) && options.length > 0) {
 					options[0].isCorrect = true;
 				}
@@ -200,7 +357,7 @@ export const saveDraftAsExam = async (req, res) => {
 				text: q.text || q.question || 'Untitled Question',
 				max_marks: marks,
 				options,
-				answer: q.type === 'subjective' ? (q.answer || q.model_answer || null) : null,
+				answer: q.type === 'subjective' ? q.answer || q.model_answer || null : null,
 				difficulty: q.difficulty || 'medium',
 				tags: Array.isArray(q.tags) ? q.tags : [],
 				createdBy: teacherId,
@@ -208,10 +365,14 @@ export const saveDraftAsExam = async (req, res) => {
 			questionIds.push(newQuestion._id);
 		}
 
-		// 5. Create the Exam with defensive startTime
 		const now = Date.now();
 		const startTime = new Date(now + 24 * 60 * 60 * 1000);
 		const endTime = new Date(now + 48 * 60 * 60 * 1000);
+
+		const selectedMaterials = Array.isArray(session.config?.selectedMaterials)
+			? session.config.selectedMaterials.map(String).filter(Boolean)
+			: [];
+		const sourceMaterials = usedDocIds.length > 0 ? usedDocIds : selectedMaterials;
 
 		const newExam = await Exam.create({
 			title: session.config?.title || 'AI Generated Exam',
@@ -225,16 +386,18 @@ export const saveDraftAsExam = async (req, res) => {
 			totalMarks,
 			generatedBy: 'ai',
 			agentSessionId: sessionId,
+			classroomId: session.classroomId || null,
+			sourceMaterials,
 		});
 
-		// 6. Link questions to the exam
 		await Question.updateMany(
 			{ _id: { $in: questionIds } },
-			{ $set: { sourceExam: newExam._id } }
+			{ $set: { sourceExam: newExam._id } },
 		);
 
-		// 7. Mark session as completed
 		session.status = 'completed';
+		session.draft = draft;
+		session.usedDocIds = sourceMaterials;
 		await session.save();
 
 		res.status(201).json({
@@ -243,6 +406,9 @@ export const saveDraftAsExam = async (req, res) => {
 		});
 	} catch (error) {
 		console.error('Save Draft Error:', error.message, error.stack);
-		res.status(500).json({ success: false, message: `Failed to save draft as exam: ${error.message}` });
+		res.status(500).json({
+			success: false,
+			message: `Failed to save draft as exam: ${error.message}`,
+		});
 	}
 };

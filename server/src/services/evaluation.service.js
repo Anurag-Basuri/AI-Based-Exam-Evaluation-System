@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import axios from 'axios';
-import { ApiError } from '../utils/ApiError.js';
+import { AgentSession } from '../models/agentSession.model.js';
 
 const AGENT_SERVICE_URL = process.env.AGENT_SERVICE_URL || 'http://127.0.0.1:8001';
 
@@ -22,12 +22,17 @@ function delay(ms) {
 
 function sanitizeAnswer(text) {
 	const src = String(text ?? '');
-	const trimmed = src.trim().replace(/\s+/g, ' ');
-	const MAX_CHARS = 1500;
-	if (trimmed.length > MAX_CHARS) {
-		return { text: trimmed.substring(0, MAX_CHARS), truncated: true };
+	// Preserve newlines (critical for code/list student answers) while collapsing horizontal runs
+	const normalized = src
+		.replace(/\r\n/g, '\n')
+		.replace(/[ \t]+/g, ' ')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+	const MAX_CHARS = 3000;
+	if (normalized.length > MAX_CHARS) {
+		return { text: normalized.substring(0, MAX_CHARS), truncated: true };
 	}
-	return { text: trimmed, truncated: false };
+	return { text: normalized, truncated: false };
 }
 
 function limitSentences(text, maxSentences) {
@@ -35,6 +40,43 @@ function limitSentences(text, maxSentences) {
 	const match = text.match(/[^.!?]+[.!?]*/g);
 	if (!match) return text;
 	return match.slice(0, maxSentences).join(' ').trim();
+}
+
+/**
+ * Resolve classroomId & allowed_doc_ids for Strict-RAG evaluation from examDoc,
+ * falling back to AgentSession lookup for legacy AI-generated exams.
+ */
+export async function resolveExamRagContext(examDoc) {
+	if (!examDoc) return { classroomId: null, allowedDocIds: [] };
+
+	let classroomId = examDoc.classroomId ? String(examDoc.classroomId) : null;
+	let allowedDocIds = Array.isArray(examDoc.sourceMaterials)
+		? examDoc.sourceMaterials.map(String).filter(Boolean)
+		: [];
+
+	if ((!classroomId || allowedDocIds.length === 0) && examDoc.agentSessionId) {
+		try {
+			const session = await AgentSession.findOne({ sessionId: examDoc.agentSessionId })
+				.select('classroomId usedDocIds config.selectedMaterials')
+				.lean();
+			if (session) {
+				if (!classroomId && session.classroomId) {
+					classroomId = String(session.classroomId);
+				}
+				if (allowedDocIds.length === 0) {
+					const fallbackDocs =
+						Array.isArray(session.usedDocIds) && session.usedDocIds.length > 0
+							? session.usedDocIds
+							: session.config?.selectedMaterials || [];
+					allowedDocIds = fallbackDocs.map(String).filter(Boolean);
+				}
+			}
+		} catch (err) {
+			console.warn('[EVAL_SERVICE] Failed legacy AgentSession RAG lookup:', err.message);
+		}
+	}
+
+	return { classroomId, allowedDocIds };
 }
 
 /**
@@ -67,17 +109,17 @@ export async function evaluateAnswer(
 	referenceAnswer = null,
 	weight = 1,
 	policy = null,
-	examDoc = null
+	examDoc = null,
 ) {
 	const evalId = createEvalId();
-	const cleanQ = questionObj ? String(questionObj.text).trim() : '';
+	const cleanQ = questionObj
+		? String(typeof questionObj === 'string' ? questionObj : questionObj.text || '').trim()
+		: '';
 	const qRemarks = String(questionObj?.remarks ?? '').trim();
 	const { text: cleanAns, truncated } = sanitizeAnswer(studentAnswer);
 
 	console.log(
-		`[EVAL_SERVICE ${evalId}] START questionLength=${cleanQ.length} answerLength=${
-			String(cleanAns).length
-		}`,
+		`[EVAL_SERVICE ${evalId}] START questionLength=${cleanQ.length} answerLength=${String(cleanAns).length}`,
 	);
 
 	if (!cleanQ) {
@@ -102,28 +144,26 @@ export async function evaluateAnswer(
 		};
 	}
 
-	// Make request to new Python Agent Service
+	const sessionId = examDoc?.agentSessionId || null;
+	const { classroomId, allowedDocIds } = await resolveExamRagContext(examDoc);
+
 	let attempt = 0;
 	let lastError = null;
 
 	while (attempt <= EVAL_MAX_RETRIES) {
 		try {
 			if (attempt > 0) console.warn(`[EVAL_SERVICE ${evalId}] Retry attempt ${attempt}`);
-			console.log(`[EVAL_SERVICE ${evalId}] Sending request to Agent Service (attempt ${attempt})`);
-			
-			// Try to find the sessionId and classroom_id
-			const sessionId = examDoc?.agentSessionId || null;
-			let classroomId = null;
-            // The classroomId is essentially the teacher's ID here to fetch the right chroma collection,
-            // or we might pass allowed_doc_ids instead. 
-            // In the agent-service we have `classroom_id` and `allowed_doc_ids` as optional.
-			
-			// We can pass the sessionId in the request, and the python backend will resolve used chunks
+			console.log(
+				`[EVAL_SERVICE ${evalId}] Sending request to Agent Service (attempt ${attempt}, classroom=${classroomId || 'none'}, docs=${allowedDocIds.length})`,
+			);
+
 			const payload = {
 				question: cleanQ,
 				student_answer: cleanAns,
 				max_marks: Math.round(100 * weight),
 				reference_answer: referenceAnswer || '',
+				classroom_id: classroomId,
+				allowed_doc_ids: allowedDocIds,
 				exam_type: examDoc?.generatedBy || 'manual',
 				session_id: sessionId,
 				policy: {
@@ -131,39 +171,42 @@ export async function evaluateAnswer(
 					reviewTone: policy?.reviewTone || 'concise',
 					expectedLength: policy?.expectedLength || 20,
 					customInstructions: policy?.customInstructions || '',
-					questionRemarks: qRemarks
-				}
+					questionRemarks: qRemarks,
+				},
 			};
 
-			const response = await axios.post(
-				`${AGENT_SERVICE_URL}/api/v1/ai/evaluate`,
-				payload,
-				{
-					headers: { 'Content-Type': 'application/json' },
-					timeout: EVAL_TIMEOUT_MS,
-				}
-			);
+			const response = await axios.post(`${AGENT_SERVICE_URL}/api/v1/ai/evaluate`, payload, {
+				headers: { 'Content-Type': 'application/json' },
+				timeout: EVAL_TIMEOUT_MS,
+			});
 
 			console.log(`[EVAL_SERVICE ${evalId}] Agent Service responded status=${response.status}`);
-			
+
 			const data = response.data;
-			
-			// Agent Service returns { score, review, meta }
 			const finalMarks = data.score != null ? Number(data.score) : 0;
 			const limitedReview = limitSentences(
 				typeof data.review === 'string' ? data.review : 'No review provided',
 				5,
 			);
 
+			const usedDocs = Array.isArray(data.meta?.used_docs)
+				? data.meta.used_docs
+				: Array.isArray(data.meta?.sources_used)
+					? data.meta.sources_used
+					: [];
+
 			const meta = {
 				evalId,
 				path: 'ai_agent',
-				strict_mode: data.meta?.exam_type === 'ai',
-				used_docs: data.meta?.sources_used || [],
+				strict_mode: data.meta?.strict_mode || (data.meta?.exam_type === 'ai' ? 'strict_rag' : 'reference_only'),
+				provider: data.meta?.provider || undefined,
+				used_docs: usedDocs,
+				citations: Array.isArray(data.meta?.citations) ? data.meta.citations : undefined,
+				insufficient_context: !!data.meta?.insufficient_context || undefined,
 				truncatedInput: truncated || undefined,
 			};
 
-			console.log(`[EVAL_SERVICE ${evalId}] Success score=${finalMarks}`);
+			console.log(`[EVAL_SERVICE ${evalId}] Success score=${finalMarks} mode=${meta.strict_mode}`);
 			return { score: finalMarks, review: limitedReview, meta };
 		} catch (err) {
 			lastError = err;
