@@ -1,29 +1,84 @@
 """
 Apply Changes Node for Refinement.
-Executes zero-LLM operations directly or calls the LLM if needed.
+Executes zero-LLM operations directly or re-retrieves relevant context and invokes
+the resilient multi-provider LLM fallback chain.
 """
 
 import json
 import logging
-from agent.state import AgentState, QuestionDraft
-from agent.nodes.generate import ExamOutputSchema, _parse_json_from_text
-from llm_factory import get_llm
+
+from agent.nodes.generate import validate_questions_payload
+from agent.nodes.retrieve import format_context_chunk
+from agent.state import AgentState
+from llm_factory import invoke_sync_with_rotation
 from prompts.refinement import get_exam_refinement_prompt
+from rag.store import store
 
 logger = logging.getLogger(__name__)
 
+
+def _maybe_refresh_context(state: AgentState, raw_request: str) -> None:
+    """Perform dynamic retrieval for the teacher's refinement query and merge new snippets."""
+    classroom_id = state.get("classroom_id")
+    if not classroom_id or not raw_request or len(raw_request.strip()) < 4:
+        return
+
+    doc_ids = state.get("config", {}).get("selectedMaterials") or None
+    try:
+        hits = store.search(
+            classroom_id,
+            query=raw_request,
+            n_results=5,
+            doc_ids=doc_ids,
+            diverse_docs=True,
+        )
+        if not hits:
+            return
+
+        existing_chunks = list(state.get("context_chunks") or [])
+        existing_set = set(existing_chunks)
+        used_doc_ids = list(state.get("used_doc_ids") or [])
+        used_chunk_ids = list(state.get("used_chunk_ids") or [])
+
+        added_count = 0
+        for idx, res in enumerate(hits):
+            formatted = format_context_chunk(res)
+            if formatted not in existing_set:
+                existing_chunks.append(formatted)
+                existing_set.add(formatted)
+                added_count += 1
+
+            meta = res.get("metadata") or {}
+            doc_id = str(meta.get("doc_id") or "")
+            chunk_id = str(res.get("id") or (f"{doc_id}_chunk_{meta.get('chunk_index', idx)}" if doc_id else ""))
+            if doc_id and doc_id not in used_doc_ids:
+                used_doc_ids.append(doc_id)
+            if chunk_id and chunk_id not in used_chunk_ids:
+                used_chunk_ids.append(chunk_id)
+
+        state["context_chunks"] = existing_chunks
+        state["used_doc_ids"] = used_doc_ids
+        state["used_chunk_ids"] = used_chunk_ids
+
+        if added_count > 0:
+            state["steps_log"].append({
+                "type": "retrieval",
+                "message": f"Retrieved {added_count} additional course snippet(s) matching your refinement.",
+            })
+    except Exception as err:
+        logger.warning(f"[Agent] Dynamic refinement retrieval skipped: {err}")
+
+
 def apply_changes_node(state: AgentState) -> AgentState:
-    """
-    Applies the requested changes to the current exam draft.
-    """
+    """Applies the requested changes to the current exam draft."""
     intent = state.get("current_intent", {})
     intent_type = intent.get("type")
     questions = state.get("questions", [])
-    
+
     if not questions:
         state["steps_log"].append({"type": "error", "message": "No draft to modify."})
         return state
-        
+
     if intent_type == "update_marks":
         try:
             q_idx = int(intent["params"][0]) - 1
@@ -35,7 +90,7 @@ def apply_changes_node(state: AgentState) -> AgentState:
                 state["steps_log"].append({"type": "error", "message": f"Question {q_idx+1} not found."})
         except Exception:
             pass
-            
+
     elif intent_type == "remove_question":
         try:
             q_idx = int(intent["params"][0]) - 1
@@ -46,7 +101,7 @@ def apply_changes_node(state: AgentState) -> AgentState:
                 state["steps_log"].append({"type": "error", "message": f"Question {q_idx+1} not found."})
         except Exception:
             pass
-            
+
     elif intent_type == "swap_questions":
         try:
             q1_idx = int(intent["params"][0]) - 1
@@ -58,7 +113,7 @@ def apply_changes_node(state: AgentState) -> AgentState:
                 state["steps_log"].append({"type": "error", "message": "One or both questions not found."})
         except Exception:
             pass
-            
+
     elif intent_type == "update_difficulty":
         try:
             q_idx = int(intent["params"][0]) - 1
@@ -70,62 +125,35 @@ def apply_changes_node(state: AgentState) -> AgentState:
                 state["steps_log"].append({"type": "error", "message": f"Question {q_idx+1} not found."})
         except Exception:
             pass
-            
+
     elif intent_type == "llm_required":
-        # Complex operation: call LLM
+        raw_req = intent.get("raw", "")
+        _maybe_refresh_context(state, raw_req)
+
         state["steps_log"].append({"type": "generation", "message": "Using AI to modify the exam..."})
-        
         context_text = "\n\n---\n\n".join(state.get("context_chunks", []))
-        
-        llm, provider = get_llm()
+
         prompt = get_exam_refinement_prompt()
-        
-        # Strategy 1: Try structured output
+        messages = prompt.format_messages(
+            current_draft=json.dumps(questions, indent=2),
+            context=context_text if context_text else "No specific materials provided.",
+            request=raw_req,
+        )
+
         try:
-            structured_llm = llm.with_structured_output(ExamOutputSchema)
-            chain = prompt | structured_llm
-            
-            result: ExamOutputSchema = chain.invoke({
-                "current_draft": json.dumps(questions, indent=2),
-                "context": context_text if context_text else "No specific materials provided.",
-                "request": intent.get("raw", "")
-            })
-            
-            state["questions"] = [q.model_dump() for q in result.questions]
-            state["steps_log"].append({"type": "info", "message": "AI modification successful."})
-            return state
-            
-        except Exception as e:
-            logger.warning(f"[Agent] Structured refinement failed ({provider}): {e}. Falling back to raw JSON.")
-        
-        # Strategy 2: Raw JSON parsing
-        try:
-            chain = prompt | llm
-            
-            result = chain.invoke({
-                "current_draft": json.dumps(questions, indent=2),
-                "context": context_text if context_text else "No specific materials provided.",
-                "request": intent.get("raw", "")
-            })
-            
-            raw_text = result.content if hasattr(result, 'content') else str(result)
-            parsed = _parse_json_from_text(raw_text)
-            
-            if isinstance(parsed, dict) and "questions" in parsed:
-                state["questions"] = parsed["questions"]
-            elif isinstance(parsed, list):
-                state["questions"] = parsed
-            else:
-                raise ValueError(f"Unexpected JSON structure: {list(parsed.keys())}")
-            
-            state["steps_log"].append({"type": "info", "message": "AI modification successful (via JSON fallback)."})
-            
+            updated_questions, provider = invoke_sync_with_rotation(
+                messages=messages,
+                prefer_json_mode=True,
+                validator=validate_questions_payload,
+            )
+            state["questions"] = updated_questions
+            state["steps_log"].append({"type": "info", "message": f"AI modification successful ({provider})."})
         except Exception as e:
             logger.error(f"[Agent] Refinement LLM failed completely: {e}")
             state["validation_errors"].append(str(e))
             state["steps_log"].append({"type": "error", "message": f"AI modification failed: {e}"})
-            
+
     else:
         state["steps_log"].append({"type": "error", "message": "Could not understand the request."})
-        
+
     return state

@@ -37,5 +37,16 @@ class CreateSessionRequest(BaseModel):
     teacher_id: str
     config: SessionConfig
 
+
+class RestoreSessionRequest(BaseModel):
+    classroom_id: str
+    teacher_id: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    draft: list[dict[str, Any]] = Field(default_factory=list)
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    used_doc_ids: list[str] = Field(default_factory=list)
+    used_chunk_ids: list[str] = Field(default_factory=list)
+
+
 class SendMessageRequest(BaseModel):
     content: str

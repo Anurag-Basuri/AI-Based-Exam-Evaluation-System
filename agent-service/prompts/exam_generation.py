@@ -37,7 +37,9 @@ INSTRUCTIONS:
       "text": "The question text goes here",
       "options": [
         {{"text": "Option A", "isCorrect": true}},
-        {{"text": "Option B", "isCorrect": false}}
+        {{"text": "Option B", "isCorrect": false}},
+        {{"text": "Option C", "isCorrect": false}},
+        {{"text": "Option D", "isCorrect": false}}
       ],
       "max_marks": {marks_per_mcq},
       "difficulty": "{difficulty}",
