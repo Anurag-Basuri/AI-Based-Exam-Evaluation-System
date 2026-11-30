@@ -33,7 +33,7 @@ def parse_intent_node(state: AgentState) -> AgentState:
         state["current_intent"] = {"type": "unknown", "raw": ""}
         return state
         
-    last_message = state["messages"][-1].get("content", "")
+    last_message = str(state["messages"][-1].get("content") or "")
     
     # 1. Try zero-LLM regex matching first
     for pattern, intent_type in SIMPLE_PATTERNS.items():

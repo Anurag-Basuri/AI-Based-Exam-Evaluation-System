@@ -76,7 +76,9 @@ def generate_node(state: AgentState) -> AgentState:
         })
     except Exception as e:
         logger.error(f"[Agent] Generation failed across all providers: {e}")
+        state["questions"] = []
         state["validation_errors"].append(str(e))
+        state["retry_count"] = 99  # Provider chain already exhausted; do not burn 3x duplicate retries
         state["steps_log"].append({
             "type": "error",
             "message": f"Failed to generate questions: {e}",

@@ -12,12 +12,12 @@ class ChatMessage(BaseModel):
 
 class SessionConfig(BaseModel):
     title: str = "AI Exam"
-    totalQuestions: int = Field(default=5, le=30, description="Max 30 questions")
-    mcqCount: int = Field(default=3, le=30, description="Max 30 MCQs")
+    totalQuestions: int = Field(default=5, ge=1, le=30, description="Max 30 questions")
+    mcqCount: int = Field(default=3, ge=0, le=30, description="Max 30 MCQs")
     difficulty: str = "medium"
     duration: int = Field(default=60, ge=5, le=240, description="Duration in minutes")
-    marksPerMcq: int = 1
-    marksPerSubjective: int = 5
+    marksPerMcq: int = Field(default=1, ge=1, le=100)
+    marksPerSubjective: int = Field(default=5, ge=1, le=100)
     topicFocus: str = ""
     additionalInstructions: str = ""
     selectedMaterials: list[str] = Field(default_factory=list)
@@ -44,7 +44,7 @@ class RestoreSessionRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     draft: list[dict[str, Any]] = Field(default_factory=list)
     messages: list[dict[str, Any]] = Field(default_factory=list)
-    used_doc_ids: list[str] = Field(default_factory=list)
+    used_doc_ids: Optional[list[str]] = None
     used_chunk_ids: list[str] = Field(default_factory=list)
 
 

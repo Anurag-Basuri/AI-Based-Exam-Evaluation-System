@@ -31,7 +31,8 @@ class AgentState(TypedDict):
     used_chunk_ids: list[str]
     
     questions: list[dict]
-    
+    candidate_questions: Optional[list[dict]]
+
     validation_errors: list[str]
     retry_count: int
     

@@ -4,12 +4,14 @@ Handles state persistence, cold-start session restoration, and non-blocking grap
 """
 
 import asyncio
+import copy
 import logging
 import time
 import uuid
 from typing import AsyncGenerator, Dict, Optional
 
 from agent.generate_graph import build_generate_graph
+from agent.nodes.retrieve import is_broad_topic
 from agent.refine_graph import build_refine_graph
 from agent.state import AgentState
 from session.models import CreateSessionRequest, RestoreSessionRequest
@@ -92,7 +94,7 @@ class SessionManager:
 
         if req.classroom_id:
             try:
-                if topic.strip():
+                if topic.strip() and not is_broad_topic(topic):
                     results = store.search(
                         req.classroom_id,
                         query=topic,
@@ -119,13 +121,18 @@ class SessionManager:
             except Exception as err:
                 logger.warning(f"[Session] Could not warm context while restoring {session_id}: {err}")
 
+        restored_used_docs = (
+            list(req.used_doc_ids)
+            if req.used_doc_ids is not None
+            else list(selected_materials)
+        )
         restored_state: AgentState = {
             "session_id": session_id,
             "classroom_id": req.classroom_id,
             "teacher_id": req.teacher_id,
             "config": req.config,
             "context_chunks": context_chunks,
-            "used_doc_ids": list(req.used_doc_ids or selected_materials),
+            "used_doc_ids": restored_used_docs,
             "used_chunk_ids": list(req.used_chunk_ids or []),
             "questions": list(req.draft or []),
             "validation_errors": [],
@@ -151,26 +158,34 @@ class SessionManager:
 
         yield {"event": "start", "data": "Starting exam generation pipeline"}
 
-        state["steps_log"] = []
-        state["validation_errors"] = []
-        state["retry_count"] = 0
+        run_state = copy.deepcopy(state)
+        run_state["steps_log"] = []
+        run_state["validation_errors"] = []
+        run_state["retry_count"] = 0
+        emitted_count = 0
 
         try:
-            async for output in _stream_graph_async(self.generate_graph, state):
+            async for output in _stream_graph_async(self.generate_graph, run_state):
                 for node_name, updated_state in output.items():
-                    self.sessions[session_id] = updated_state
-
-                    for log in updated_state.get("steps_log", []):
+                    self.sessions[session_id] = copy.deepcopy(updated_state)
+                    logs = list(updated_state.get("steps_log") or [])
+                    for log in logs[emitted_count:]:
                         yield {"event": "step", "data": log}
-
-                    updated_state["steps_log"] = []
+                    emitted_count = len(logs)
                     yield {"event": "node_complete", "data": node_name}
 
             final_state = self.sessions[session_id]
+            errors = final_state.get("validation_errors") or []
+            questions = final_state.get("questions") or []
+            if errors or not questions:
+                err_msg = "; ".join(str(e) for e in errors) if errors else "No valid questions generated."
+                yield {"event": "error", "data": err_msg}
+                return
+
             yield {
                 "event": "complete",
                 "data": {
-                    "questions": final_state.get("questions", []),
+                    "questions": questions,
                     "used_doc_ids": final_state.get("used_doc_ids", []),
                     "used_chunk_ids": final_state.get("used_chunk_ids", []),
                 },
@@ -187,28 +202,38 @@ class SessionManager:
             yield {"event": "error", "data": "Session not found"}
             return
 
+        pre_refine_questions = copy.deepcopy(state.get("questions") or [])
         state["messages"].append({
             "role": "teacher",
             "content": message,
             "timestamp": time.time(),
         })
 
-        state["steps_log"] = []
-        state["validation_errors"] = []
-        state["retry_count"] = 0
+        run_state = copy.deepcopy(state)
+        run_state["steps_log"] = []
+        run_state["validation_errors"] = []
+        run_state["retry_count"] = 0
+        emitted_count = 0
 
         yield {"event": "start", "data": "Processing refinement request"}
 
         try:
-            async for output in _stream_graph_async(self.refine_graph, state):
+            async for output in _stream_graph_async(self.refine_graph, run_state):
                 for node_name, updated_state in output.items():
-                    self.sessions[session_id] = updated_state
-
-                    for log in updated_state.get("steps_log", []):
+                    self.sessions[session_id] = copy.deepcopy(updated_state)
+                    logs = list(updated_state.get("steps_log") or [])
+                    for log in logs[emitted_count:]:
                         yield {"event": "step", "data": log}
-
-                    updated_state["steps_log"] = []
+                    emitted_count = len(logs)
                     yield {"event": "node_complete", "data": node_name}
+
+            final_state = self.sessions[session_id]
+            errors = final_state.get("validation_errors") or []
+            if errors:
+                # Roll back partial corrupted draft on failure and report error rather than false success
+                final_state["questions"] = pre_refine_questions
+                yield {"event": "error", "data": "; ".join(str(e) for e in errors)}
+                return
 
             self.sessions[session_id]["messages"].append({
                 "role": "agent",
@@ -216,7 +241,6 @@ class SessionManager:
                 "timestamp": time.time(),
             })
 
-            final_state = self.sessions[session_id]
             yield {
                 "event": "complete",
                 "data": {
@@ -227,6 +251,8 @@ class SessionManager:
             }
 
         except Exception as e:
+            state["questions"] = pre_refine_questions
+            self.sessions[session_id] = state
             logger.error(f"[Session] Refine error: {e}")
             yield {"event": "error", "data": str(e)}
 

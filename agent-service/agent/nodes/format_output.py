@@ -71,11 +71,19 @@ def _normalize_question(q: dict) -> dict:
         q["options"] = norm_opts
 
     # model_answer alias for subjective questions
-    if q.get("type") == "subjective" and not q.get("answer"):
-        for alt in ("model_answer", "expected_answer", "rubric"):
-            if q.get(alt):
-                q["answer"] = str(q.pop(alt)).strip()
-                break
+    if q.get("type") == "subjective":
+        raw_ans = q.get("answer")
+        if isinstance(raw_ans, str):
+            q["answer"] = raw_ans.strip()
+        elif raw_ans is not None:
+            q["answer"] = ""
+        if not q.get("answer"):
+            for alt in ("model_answer", "expected_answer", "rubric"):
+                alt_val = q.get(alt)
+                if isinstance(alt_val, str) and alt_val.strip():
+                    q["answer"] = alt_val.strip()
+                    q.pop(alt, None)
+                    break
 
     # tags: ensure list of strings
     raw_tags = q.get("tags")
@@ -92,6 +100,10 @@ def format_node(state: AgentState) -> AgentState:
     Normalizes and validates the generated questions against the required schema.
     If valid, clears validation_errors. If invalid, records specific errors for retry.
     """
+    # Preserve upstream fatal errors (e.g., exhausted LLM providers or aborted refine) without erasing them
+    if state.get("retry_count", 0) >= 99 and state.get("validation_errors"):
+        return state
+
     questions = state.get("questions", [])
     errors = []
 
@@ -101,25 +113,42 @@ def format_node(state: AgentState) -> AgentState:
     questions = [_normalize_question(q) for q in questions]
     state["questions"] = questions
 
+    if len(questions) > 30:
+        errors.append(f"Maximum 30 questions allowed per exam (got {len(questions)}).")
+    subj_count = sum(1 for q in questions if q.get("type") == "subjective")
+    if subj_count > 10:
+        errors.append(f"Maximum 10 subjective questions allowed per exam (got {subj_count}).")
+
     for i, q in enumerate(questions):
         q_type = q.get("type")
         if q_type not in ["multiple-choice", "subjective"]:
             errors.append(f"Question {i+1} has invalid type: {q_type}")
 
-        if not str(q.get("text") or "").strip():
+        q_text = str(q.get("text") or "").strip()
+        if not q_text:
             errors.append(f"Question {i+1} is missing question text.")
+        elif len(q_text) < 5 or len(q_text) > 1000:
+            errors.append(f"Question {i+1} text must be 5–1000 characters (got {len(q_text)}).")
+
+        q_marks = q.get("max_marks", 1)
+        if q_marks < 1 or q_marks > 100:
+            errors.append(f"Question {i+1} max_marks must be between 1 and 100 (got {q_marks}).")
 
         if q_type == "multiple-choice":
             options = q.get("options") or []
             if len(options) != 4:
                 errors.append(f"Question {i+1} (MCQ) must have exactly 4 options. Found {len(options)}.")
+            empty_opts = [idx + 1 for idx, opt in enumerate(options) if not str(opt.get("text") or "").strip()]
+            if empty_opts:
+                errors.append(f"Question {i+1} (MCQ) has empty text in option(s) {empty_opts}.")
             correct_count = sum(1 for opt in options if opt.get("isCorrect"))
             if correct_count != 1:
                 errors.append(f"Question {i+1} (MCQ) must have exactly 1 correct option. Found {correct_count}.")
 
         if q_type == "subjective":
-            if not q.get("answer"):
-                errors.append(f"Question {i+1} (Subjective) is missing a model answer.")
+            ans_val = q.get("answer")
+            if not isinstance(ans_val, str) or not ans_val.strip():
+                errors.append(f"Question {i+1} (Subjective) is missing a non-empty string model answer.")
 
     if errors:
         state["validation_errors"] = errors

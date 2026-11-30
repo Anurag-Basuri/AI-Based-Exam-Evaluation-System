@@ -76,6 +76,8 @@ def apply_changes_node(state: AgentState) -> AgentState:
     questions = state.get("questions", [])
 
     if not questions:
+        state["validation_errors"] = ["No draft questions available to modify."]
+        state["retry_count"] = 99
         state["steps_log"].append({"type": "error", "message": "No draft to modify."})
         return state
 
@@ -83,7 +85,11 @@ def apply_changes_node(state: AgentState) -> AgentState:
         try:
             q_idx = int(intent["params"][0]) - 1
             new_marks = int(intent["params"][1])
-            if 0 <= q_idx < len(questions):
+            if not (1 <= new_marks <= 100):
+                state["validation_errors"] = [f"Marks must be between 1 and 100 (got {new_marks})."]
+                state["retry_count"] = 99
+                state["steps_log"].append({"type": "error", "message": f"Marks must be between 1 and 100 (got {new_marks})."})
+            elif 0 <= q_idx < len(questions):
                 questions[q_idx]["max_marks"] = new_marks
                 state["steps_log"].append({"type": "info", "message": f"Updated Question {q_idx+1} marks to {new_marks}."})
             else:
@@ -133,11 +139,17 @@ def apply_changes_node(state: AgentState) -> AgentState:
         state["steps_log"].append({"type": "generation", "message": "Using AI to modify the exam..."})
         context_text = "\n\n---\n\n".join(state.get("context_chunks", []))
 
+        prior_errors = state.get("validation_errors") or []
+        req_text = raw_req
+        if prior_errors:
+            req_text = f"{raw_req}\nPREVIOUS ATTEMPT FAILED VALIDATION — FIX THESE ERRORS:\n" + "\n".join(prior_errors)
+
+        draft_for_prompt = state.get("candidate_questions") if prior_errors and state.get("candidate_questions") else questions
         prompt = get_exam_refinement_prompt()
         messages = prompt.format_messages(
-            current_draft=json.dumps(questions, indent=2),
+            current_draft=json.dumps(draft_for_prompt, indent=2),
             context=context_text if context_text else "No specific materials provided.",
-            request=raw_req,
+            request=req_text,
         )
 
         try:
@@ -146,11 +158,14 @@ def apply_changes_node(state: AgentState) -> AgentState:
                 prefer_json_mode=True,
                 validator=validate_questions_payload,
             )
+            state["candidate_questions"] = updated_questions
             state["questions"] = updated_questions
+            state["validation_errors"] = []
             state["steps_log"].append({"type": "info", "message": f"AI modification successful ({provider})."})
         except Exception as e:
             logger.error(f"[Agent] Refinement LLM failed completely: {e}")
             state["validation_errors"].append(str(e))
+            state["retry_count"] = 99  # Abort retry loop on provider exhaustion
             state["steps_log"].append({"type": "error", "message": f"AI modification failed: {e}"})
 
     else:
