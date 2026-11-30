@@ -141,9 +141,12 @@ export async function loginWithGoogle(Model, idToken, roleName) {
 			await user.save();
 		}
 	} else {
-		// New user created via Google
+		// New user created via Google — sanitize local-part to satisfy User username regex & 30-char limit
+		const rawBase = (email.split('@')[0] || 'user').replace(/[^a-zA-Z0-9_.\-]/g, '_');
+		const suffix = '_' + Math.floor(Math.random() * 10000);
+		const safeBase = (rawBase || 'user').slice(0, Math.max(3, 30 - suffix.length));
 		user = await Model.create({
-			username: email.split('@')[0] + '_' + Math.floor(Math.random() * 10000),
+			username: `${safeBase}${suffix}`,
 			fullname: name,
 			email: email.toLowerCase().trim(),
 			googleId,

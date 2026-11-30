@@ -22,30 +22,21 @@ const checkQuestionLimits = (questions) => {
 
 // Helpers
 
-// Checks if an exam is scheduled (start time is in the future and status is not completed/cancelled).
+// Checks if an exam is active and scheduled for the future.
 export const isScheduled = exam => {
 	if (!exam || !exam.startTime) return false;
 	const now = new Date();
 	const start = new Date(exam.startTime);
-	return (
-		now < start &&
-		String(exam.status).toLowerCase() !== 'completed' &&
-		String(exam.status).toLowerCase() !== 'cancelled'
-	);
+	return String(exam.status).toLowerCase() === 'active' && now < start;
 };
 
-// Checks if an exam is currently live (current time is between start and end times, and status is not completed/cancelled).
+// Checks if an exam is active and currently within its live window.
 export const isLive = exam => {
 	if (!exam || !exam.startTime || !exam.endTime) return false;
 	const now = new Date();
 	const start = new Date(exam.startTime);
 	const end = new Date(exam.endTime);
-	return (
-		now >= start &&
-		now <= end &&
-		String(exam.status).toLowerCase() !== 'completed' &&
-		String(exam.status).toLowerCase() !== 'cancelled'
-	);
+	return String(exam.status).toLowerCase() === 'active' && now >= start && now <= end;
 };
 
 // Asserts that the requested teacher is the creator/owner of the exam.
@@ -67,8 +58,6 @@ export const create = async (data, teacherId) => {
 		startTime,
 		endTime,
 		aiPolicy,
-		classroomId: classroomId || null,
-		sourceMaterials: Array.isArray(sourceMaterials) ? sourceMaterials.map(String).filter(Boolean) : [],
 		instructions,
 		autoPublishResults,
 		classroomId,
@@ -240,12 +229,19 @@ export const addQuestions = async (examId, teacherId, questionIds) => {
 
 	const exam = await Exam.findById(examId);
 	if (!exam) throw ApiError.NotFound('Exam not found');
+	assertOwner(exam, teacherId);
 	if (exam.status !== 'draft' && !isScheduled(exam)) {
 		throw ApiError.Forbidden('Can only add questions to a draft or scheduled exam (not started).');
 	}
 
-	const questions = await Question.find({ _id: { $in: questionIds }, createdBy: teacherId });
-	if (questions.length !== questionIds.length) {
+	const existingSet = new Set((exam.questions || []).map(id => String(id)));
+	const uniqueIncomingIds = Array.from(new Set(questionIds.map(String))).filter(
+		id => !existingSet.has(id),
+	);
+	if (uniqueIncomingIds.length === 0) return exam;
+
+	const questions = await Question.find({ _id: { $in: uniqueIncomingIds }, createdBy: teacherId });
+	if (questions.length !== uniqueIncomingIds.length) {
 		throw ApiError.BadRequest('Some questions do not belong to you or do not exist');
 	}
 
@@ -255,11 +251,11 @@ export const addQuestions = async (examId, teacherId, questionIds) => {
 	const limitError = checkQuestionLimits(allQuestions);
 	if (limitError) throw ApiError.BadRequest(limitError);
 
-	exam.questions = Array.from(new Set([...exam.questions, ...questionIds]));
+	exam.questions = [...(exam.questions || []).map(String), ...uniqueIncomingIds];
 	const fullQuestions = await Question.find({ _id: { $in: exam.questions } }).select('max_marks');
 	exam.totalMarks = fullQuestions.reduce((sum, q) => sum + (q.max_marks || 0), 0);
 	await exam.save();
-	await Question.updateMany({ _id: { $in: questionIds } }, { $set: { sourceExam: exam._id } });
+	await Question.updateMany({ _id: { $in: uniqueIncomingIds } }, { $set: { sourceExam: exam._id } });
 
 	invalidate(KEYS.examById(examId));
 	return exam;
@@ -272,11 +268,13 @@ export const removeQuestions = async (examId, teacherId, questionIds) => {
 
 	const exam = await Exam.findById(examId);
 	if (!exam) throw ApiError.NotFound('Exam not found');
+	assertOwner(exam, teacherId);
 	if (exam.status !== 'draft' && !isScheduled(exam)) {
 		throw ApiError.Forbidden('Can only remove questions from a draft or scheduled exam (not started).');
 	}
 
-	exam.questions = exam.questions.filter(qId => !questionIds.includes(qId.toString()));
+	const removeSet = new Set(questionIds.map(String));
+	exam.questions = exam.questions.filter(qId => !removeSet.has(String(qId)));
 	const fullQuestions = await Question.find({ _id: { $in: exam.questions } }).select('max_marks');
 	exam.totalMarks = fullQuestions.reduce((sum, q) => sum + (q.max_marks || 0), 0);
 	await exam.save();
@@ -413,6 +411,10 @@ export const createAndAttachQuestion = async (examId, teacherId, qData) => {
 		if (!options.some(o => o.isCorrect)) throw ApiError.BadRequest('Mark at least one option as correct');
 	}
 
+	const existingQuestions = await Question.find({ _id: { $in: exam.questions } });
+	const limitError = checkQuestionLimits([...existingQuestions, { type }]);
+	if (limitError) throw ApiError.BadRequest(limitError);
+
 	const q = new Question({
 		type, text, remarks, max_marks, options,
 		answer: type === 'subjective' ? answer || null : undefined,
@@ -421,12 +423,15 @@ export const createAndAttachQuestion = async (examId, teacherId, qData) => {
 	await q.save();
 
 	exam.questions.push(q._id);
+	const fullQuestions = await Question.find({ _id: { $in: exam.questions } }).select('max_marks');
+	exam.totalMarks = fullQuestions.reduce((sum, item) => sum + (item.max_marks || 0), 0);
 	await exam.save();
 	invalidate(KEYS.examById(examId));
+	invalidate(KEYS.examStats(teacherId));
 	return q;
 };
 
-// Duplicates an existing exam into a new draft copy, shifting start/end times by 7 days.
+// Duplicates an existing exam into a new draft copy, shifting start/end times cleanly into the future.
 export const duplicate = async (examId, teacherId) => {
 	if (!examId || !examId.match(/^[a-f\d]{24}$/i)) throw ApiError.BadRequest('Invalid exam ID');
 
@@ -434,11 +439,17 @@ export const duplicate = async (examId, teacherId) => {
 	if (!src) throw ApiError.NotFound('Exam not found');
 	assertOwner(src, teacherId);
 
-	const now = new Date();
-	const shiftDays = 7;
-	const shift = ms => new Date(ms + shiftDays * 24 * 60 * 60 * 1000);
-	const start = src.startTime ? shift(new Date(src.startTime).getTime()) : new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
-	const end = src.endTime && src.startTime ? shift(new Date(src.endTime).getTime()) : new Date(start.getTime() + 2 * 60 * 60 * 1000);
+	const now = Date.now();
+	const shiftMs = 7 * 24 * 60 * 60 * 1000;
+	const origStart = src.startTime ? new Date(src.startTime).getTime() : null;
+	const origEnd = src.endTime ? new Date(src.endTime).getTime() : null;
+	const windowMs = origStart && origEnd && origEnd > origStart ? origEnd - origStart : 2 * 60 * 60 * 1000;
+	const startMs = origStart ? Math.max(origStart + shiftMs, now + 60 * 60 * 1000) : now + 3 * 24 * 60 * 60 * 1000;
+	const start = new Date(startMs);
+	const end = new Date(startMs + windowMs);
+
+	const fullQuestions = await Question.find({ _id: { $in: src.questions || [] } }).select('max_marks').lean();
+	const totalMarks = fullQuestions.reduce((sum, q) => sum + (q.max_marks || 0), 0);
 
 	const copy = new Exam({
 		title: `${src.title} (Copy)`,
@@ -450,6 +461,7 @@ export const duplicate = async (examId, teacherId) => {
 		endTime: end,
 		createdBy: teacherId,
 		status: 'draft',
+		totalMarks,
 		aiPolicy: src.aiPolicy,
 		classroomId: src.classroomId || null,
 		sourceMaterials: Array.isArray(src.sourceMaterials) ? src.sourceMaterials : [],
@@ -543,7 +555,7 @@ export const regenerateCode = async (examId, teacherId) => {
 
 	if (!isScheduled(exam) && exam.status !== 'draft') throw ApiError.Forbidden('Can only regenerate code for draft or scheduled exams');
 
-	const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz23456789';
+	const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 	const genCode = (len = 8) => Array.from({ length: len }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
 
 	let newCode = genCode();

@@ -78,6 +78,11 @@ const userSchema = new mongoose.Schema(
 			type: String,
 			enum: ['male', 'female', 'other'],
 		},
+		department: {
+			type: String,
+			trim: true,
+			default: '',
+		},
 		address: {
 			street: { type: String, trim: true },
 			city: { type: String, trim: true },

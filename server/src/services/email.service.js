@@ -209,12 +209,12 @@ export async function sendPasswordChangedEmail(to, name) {
     <p>Your password has been successfully changed. If you made this change, no further action is needed.</p>
     <p class="meta" style="color:#dc2626;">
       ⚠️ If you did <strong>not</strong> change your password, please immediately
-      <a href="${FRONTEND()}/auth/forgot-password" style="color:#dc2626;font-weight:700">reset it here</a>
+      <a href="${FRONTEND()}/forgot-password" style="color:#dc2626;font-weight:700">reset it here</a>
       and consider updating your email security settings.
     </p>
   `);
 
-	const text = `Hi ${name},\n\nYour password was successfully changed.\n\nIf you did NOT make this change, reset your password immediately at: ${FRONTEND()}/auth/forgot-password`;
+	const text = `Hi ${name},\n\nYour password was successfully changed.\n\nIf you did NOT make this change, reset your password immediately at: ${FRONTEND()}/forgot-password`;
 
 	try {
 		const transporter = await getTransporter();

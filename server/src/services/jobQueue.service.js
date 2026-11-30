@@ -52,7 +52,7 @@ export function setSocketRef(io) {
 export async function evaluateSubmissionAnswers(submission) {
 	console.log(`[JOB_QUEUE] Starting answer evaluation for submission ID: ${submission._id}`);
 	const examDoc = await Exam.findById(submission.exam)
-		.select('title aiPolicy agentSessionId generatedBy classroomId sourceMaterials')
+		.select('title createdBy aiPolicy agentSessionId generatedBy classroomId sourceMaterials autoPublishResults')
 		.lean();
 
 	if (examDoc) {
@@ -157,20 +157,33 @@ async function processJob(submissionId) {
 			return;
 		}
 
+		const examMeta = await Exam.findById(submission.exam)
+			.select('createdBy autoPublishResults')
+			.lean();
+		const autoPublish = Boolean(examMeta?.autoPublishResults);
+
 		submission.evaluations = await evaluateSubmissionAnswers(submission);
 		submission.evaluatedAt = new Date();
-		submission.status = 'evaluated';
+		submission.status = autoPublish ? 'published' : 'evaluated';
+		if (autoPublish && !submission.publishedAt) {
+			submission.publishedAt = new Date();
+		}
 		await submission.save();
 
 		const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-		console.log(`[JOB_QUEUE] ✅ Submission ${submissionId} evaluated in ${elapsed}s`);
+		console.log(`[JOB_QUEUE] ✅ Submission ${submissionId} ${submission.status} in ${elapsed}s`);
 
-		// Notify frontend via Socket.IO
+		// Notify student and teacher via Socket.IO
 		if (ioRef) {
-			ioRef.to(String(submission.student)).emit('submission-updated', {
+			const payload = {
 				submissionId: String(submission._id),
-				status: 'evaluated',
-			});
+				examId: String(submission.exam),
+				status: submission.status,
+			};
+			ioRef.to(String(submission.student)).emit('submission-updated', payload);
+			if (examMeta?.createdBy) {
+				ioRef.to(String(examMeta.createdBy)).emit('submission-updated', payload);
+			}
 		}
 	} catch (err) {
 		console.error(`[JOB_QUEUE] ❌ Failed for submission ${submissionId}:`, err.message);
@@ -230,16 +243,22 @@ function drain() {
 // Public API: Enqueue a submission for background evaluation
 export function enqueueEvaluation(submissionId) {
 	if (useBullMQ && evalQueue) {
-		evalQueue.add(
-			'evaluate',
-			{ submissionId: String(submissionId) },
-			{
-				attempts: 3,
-				backoff: { type: 'exponential', delay: 2000 },
-				removeOnComplete: 100,
-				removeOnFail: 200,
-			},
-		);
+		evalQueue
+			.add(
+				'evaluate',
+				{ submissionId: String(submissionId) },
+				{
+					attempts: 3,
+					backoff: { type: 'exponential', delay: 2000 },
+					removeOnComplete: 100,
+					removeOnFail: 200,
+				},
+			)
+			.catch(err => {
+				console.error(`[JOB_QUEUE] BullMQ enqueue failed (${err.message}); falling back in-memory:`);
+				memQueue.push(submissionId);
+				drain();
+			});
 		console.log(`[JOB_QUEUE] Enqueued via BullMQ: ${submissionId}`);
 	} else {
 		// Fallback: in-memory queue

@@ -33,9 +33,20 @@ import {
 
 const router = Router();
 
-// Directly test the AI evaluation service with a sample question/answer
-router.post('/test-evaluation', authLimiter, testEvaluationService);
+// Directly test the AI evaluation service with a sample question/answer (Teacher Only)
+router.post('/test-evaluation', checkAuth, verifyTeacher, aiEvalLimiter, testEvaluationService);
 router.get('/my-submissions', checkAuth, verifyStudent, getMySubmissions);
+
+// Get a student's submission for an exam (query) — must be declared before '/:id'
+router.get(
+	'/student',
+	checkAuth,
+	verifyStudent,
+	query('examId').notEmpty().withMessage('Exam ID is required'),
+	query('studentId').notEmpty().withMessage('Student ID is required'),
+	validate,
+	getSubmission,
+);
 
 // --- Student gets their own submission details for the results page ---
 router.get(
@@ -144,17 +155,6 @@ router.get('/exam/:id/export', checkAuth, verifyTeacher, exportLimiter, exportEx
 
 // --- Testing ---
 router.post('/test-eval', checkAuth, verifyTeacher, aiEvalLimiter, testEvaluationService);
-
-// Get a student's submission for an exam (query)
-router.get(
-	'/student',
-	checkAuth,
-	verifyStudent,
-	query('examId').notEmpty().withMessage('Exam ID is required'),
-	query('studentId').notEmpty().withMessage('Student ID is required'),
-	validate,
-	getSubmission,
-);
 
 // Polling: get submission status (lightweight)
 router.get(

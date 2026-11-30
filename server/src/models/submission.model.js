@@ -263,10 +263,11 @@ submissionSchema.pre('save', function (next) {
 	next();
 });
 
-// Ensure evaluations correspond to answered questions
+// Ensure evaluations correspond to answered questions (handles populated Question docs and raw ObjectIds)
 submissionSchema.pre('save', function (next) {
-	const answerIds = this.answers.map(a => a.question.toString());
-	const invalidEvals = this.evaluations.filter(ev => !answerIds.includes(ev.question.toString()));
+	const extractId = ref => String(ref?._id || ref);
+	const answerIds = new Set(this.answers.map(a => extractId(a.question)));
+	const invalidEvals = this.evaluations.filter(ev => !answerIds.has(extractId(ev.question)));
 	if (invalidEvals.length > 0) {
 		return next(new Error('Evaluation found for question without an answer.'));
 	}

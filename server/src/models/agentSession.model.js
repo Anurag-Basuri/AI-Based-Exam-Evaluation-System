@@ -36,6 +36,8 @@ const agentSessionSchema = new mongoose.Schema(
     },
     config: {
       title: String,
+      description: String,
+      duration: Number,
       totalQuestions: Number,
       mcqCount: Number,
       difficulty: String,

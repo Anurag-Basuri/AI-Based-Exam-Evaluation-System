@@ -69,7 +69,7 @@ export const start = async (examId, studentId) => {
 		}
 		// Resuming, re-populate the submission
 		const populatedExisting = await Submission.findById(existing._id)
-			.populate({ path: 'exam', select: 'title duration instructions aiPolicy' })
+			.populate({ path: 'exam', select: 'title duration endTime instructions aiPolicy' })
 			.populate({ path: 'questions', select: 'text type options max_marks' })
 			.lean();
 
@@ -79,12 +79,13 @@ export const start = async (examId, studentId) => {
 			startedAt: populatedExisting.startedAt,
 			submittedAt: populatedExisting.submittedAt,
 			duration: populatedExisting.exam?.duration,
+			endTime: populatedExisting.exam?.endTime,
 			examTitle: populatedExisting.exam?.title,
 			examPolicy: populatedExisting.exam?.aiPolicy,
 			instructions: populatedExisting.exam?.instructions,
 			questions: (populatedExisting.questions || []).map(q => ({
 				...q,
-				options: (q.options || []).map(opt => ({ ...opt })),
+				options: (q.options || []).map(({ isCorrect, ...opt }) => opt),
 			})),
 			answers: populatedExisting.answers || [],
 			markedForReview: populatedExisting.markedForReview || [],
@@ -113,7 +114,7 @@ export const start = async (examId, studentId) => {
 	await submission.save();
 
 	const populatedSubmission = await Submission.findById(submission._id)
-		.populate({ path: 'exam', select: 'title duration instructions aiPolicy' })
+		.populate({ path: 'exam', select: 'title duration endTime instructions aiPolicy' })
 		.populate({ path: 'questions', select: 'text type options max_marks' })
 		.lean();
 
@@ -123,12 +124,13 @@ export const start = async (examId, studentId) => {
 		startedAt: populatedSubmission.startedAt,
 		submittedAt: populatedSubmission.submittedAt,
 		duration: populatedSubmission.exam?.duration,
+		endTime: populatedSubmission.exam?.endTime,
 		examTitle: populatedSubmission.exam?.title,
 		examPolicy: populatedSubmission.exam?.aiPolicy,
 		instructions: populatedSubmission.exam?.instructions,
 		questions: (populatedSubmission.questions || []).map(q => ({
 			...q,
-			options: (q.options || []).map(opt => ({ ...opt })),
+			options: (q.options || []).map(({ isCorrect, ...opt }) => opt),
 		})),
 		answers: populatedSubmission.answers || [],
 		markedForReview: populatedSubmission.markedForReview || [],
@@ -165,21 +167,44 @@ export const updateEvaluation = async (submissionId, teacherId, evaluations) => 
 		throw ApiError.Forbidden('Not authorized');
 
 	const updatesMap = new Map(evaluations.map(e => [String(e.question), e]));
+	const existingIds = new Set();
 	submission.evaluations.forEach(existingEval => {
-		const qId = String(existingEval.question);
+		const qId = String(existingEval.question?._id || existingEval.question);
+		existingIds.add(qId);
 		if (updatesMap.has(qId)) {
 			const update = updatesMap.get(qId);
+			const rawMeta = existingEval.evaluation?.meta;
+			const plainMeta = rawMeta?.toObject ? rawMeta.toObject() : (rawMeta || {});
 			existingEval.evaluation = {
 				evaluator: 'teacher',
 				marks: Number(update.marks),
-				remarks: String(update.remarks),
+				remarks:
+					update.remarks !== undefined && update.remarks !== null
+						? String(update.remarks)
+						: String(existingEval.evaluation?.remarks || ''),
 				evaluatedAt: new Date(),
-				meta: { ...(existingEval.evaluation.meta || {}), path: 'teacher-override' },
+				meta: { ...plainMeta, path: 'teacher-override' },
 			};
 		}
 	});
+	// Insert any missing evaluation entries whose question belongs to submission.answers
+	const answeredIds = new Set((submission.answers || []).map(a => String(a.question?._id || a.question)));
+	for (const [qId, update] of updatesMap.entries()) {
+		if (!existingIds.has(qId) && answeredIds.has(qId)) {
+			submission.evaluations.push({
+				question: qId,
+				evaluation: {
+					evaluator: 'teacher',
+					marks: Number(update.marks),
+					remarks: update.remarks != null ? String(update.remarks) : '',
+					evaluatedAt: new Date(),
+					meta: { path: 'teacher-override' },
+				},
+			});
+		}
+	}
 
-	if (submission.status === 'submitted') {
+	if (submission.status === 'submitted' || submission.status === 'evaluating') {
 		submission.status = 'evaluated';
 		submission.evaluatedAt = new Date();
 	}
@@ -187,15 +212,19 @@ export const updateEvaluation = async (submissionId, teacherId, evaluations) => 
 	return submission;
 };
 
-export const triggerAutoEvaluation = async submissionId => {
+export const triggerAutoEvaluation = async (submissionId, teacherId) => {
 	const submission = await Submission.findById(submissionId)
 		.populate('exam')
 		.populate({ path: 'answers.question', model: 'Question' });
 	if (!submission) throw ApiError.NotFound('Submission not found');
+	if (teacherId && String(submission.exam?.createdBy) !== String(teacherId)) {
+		throw ApiError.Forbidden('Not authorized');
+	}
 	if (submission.evaluations && submission.evaluations.length > 0)
 		throw ApiError.Conflict('Submission already evaluated');
 
 	submission.evaluations = await evaluateSubmissionAnswers(submission);
+	submission.status = 'evaluated';
 	submission.evaluatedAt = new Date();
 	await submission.save();
 	return submission;
@@ -210,8 +239,12 @@ export const getStudentSubmission = async (examId, studentId) => {
 	return submission;
 };
 
-export const getExamSubmissionsList = async examId => {
+export const getExamSubmissionsList = async (examId, teacherId) => {
 	const exam = await Exam.findById(examId).populate('questions', 'max_marks');
+	if (!exam) throw ApiError.NotFound('Exam not found');
+	if (teacherId && String(exam.createdBy) !== String(teacherId)) {
+		throw ApiError.Forbidden('Not authorized for this exam');
+	}
 	const maxScore = (exam?.questions || []).reduce((sum, q) => sum + (q.max_marks || 0), 0);
 	
 	// Auto-finalize abandoned exams
@@ -249,6 +282,9 @@ export const getSubmissionForResults = async (submissionId, studentId) => {
 	if (!submission) throw ApiError.NotFound('Submission not found.');
 	if (String(submission.student) !== String(studentId))
 		throw ApiError.Forbidden('Not authorized');
+	if (submission.status !== 'published') {
+		throw ApiError.Forbidden('Results have not been published yet.');
+	}
 	return submission;
 };
 
@@ -294,7 +330,7 @@ export const getMySubmissions = async studentId => {
 
 export const getSubmissionByIdForTaking = async (submissionId, studentId) => {
 	const submission = await Submission.findById(submissionId)
-		.populate({ path: 'exam', select: 'title duration instructions aiPolicy' })
+		.populate({ path: 'exam', select: 'title duration endTime instructions aiPolicy' })
 		.populate({ path: 'questions', select: 'text type options max_marks' })
 		.lean();
 	if (!submission) throw ApiError.NotFound('Submission not found');
@@ -306,12 +342,13 @@ export const getSubmissionByIdForTaking = async (submissionId, studentId) => {
 		startedAt: submission.startedAt,
 		submittedAt: submission.submittedAt,
 		duration: submission.exam?.duration,
+		endTime: submission.exam?.endTime,
 		examTitle: submission.exam?.title,
 		examPolicy: submission.exam?.aiPolicy,
 		instructions: submission.exam?.instructions,
 		questions: (submission.questions || []).map(q => ({
 			...q,
-			options: (q.options || []).map(opt => ({ ...opt })),
+			options: (q.options || []).map(({ isCorrect, ...opt }) => opt),
 		})),
 		answers: submission.answers || [],
 		markedForReview: submission.markedForReview || [],
@@ -343,9 +380,15 @@ export const syncAnswers = async (submissionId, studentId, answers, markedForRev
 	await submission.save();
 
 	const populatedSubmission = await Submission.findById(submission._id)
-		.populate({ path: 'exam', select: 'title duration instructions aiPolicy' })
+		.populate({ path: 'exam', select: 'title duration endTime instructions aiPolicy' })
 		.populate({ path: 'questions', select: 'text type options max_marks' })
 		.lean();
+	if (populatedSubmission?.questions) {
+		populatedSubmission.questions = populatedSubmission.questions.map(q => ({
+			...q,
+			options: (q.options || []).map(({ isCorrect, ...opt }) => opt),
+		}));
+	}
 	return { submission: populatedSubmission, message: 'State synced' };
 };
 
@@ -358,16 +401,23 @@ export const overrideEvaluation = async (submissionId, teacherId, questionId, ma
 	const evalEntry = submission.evaluations.find(e => String(e.question) === String(questionId));
 	if (!evalEntry) throw ApiError.NotFound('No evaluation found for this question.');
 
+	const rawMeta = evalEntry.evaluation?.meta;
+	const plainMeta = rawMeta?.toObject ? rawMeta.toObject() : (rawMeta || {});
 	evalEntry.evaluation = {
 		evaluator: 'teacher',
 		marks: Number(marks),
-		remarks: String(remarks || evalEntry.evaluation?.remarks || ''),
+		remarks:
+			remarks !== undefined && remarks !== null
+				? String(remarks)
+				: String(existingEvalSafe(evalEntry)),
 		evaluatedAt: new Date(),
-		meta: { ...(evalEntry.evaluation?.meta || {}), path: 'teacher-override' },
+		meta: { ...plainMeta, path: 'teacher-override' },
 	};
 	await submission.save();
 	return submission;
 };
+
+const existingEvalSafe = evalEntry => evalEntry?.evaluation?.remarks || '';
 
 export const logViolation = async (submissionId, studentId, type) => {
 	const submission = await Submission.findOneAndUpdate(
@@ -387,7 +437,7 @@ export const publishSingle = async (submissionId, teacherId) => {
 	if (!submission) throw ApiError.NotFound('Submission not found');
 	if (String(submission.exam?.createdBy) !== String(teacherId))
 		throw ApiError.Forbidden('Not authorized');
-	if (submission.status === 'in-progress' || submission.status === 'submitted')
+	if (['in-progress', 'submitted', 'evaluating'].includes(submission.status))
 		throw ApiError.BadRequest('Cannot publish unevaluated submission.');
 	if (submission.status === 'published') return submission;
 

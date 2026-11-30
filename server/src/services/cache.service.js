@@ -81,15 +81,15 @@ export const invalidate = async key => {
 export const invalidateByPrefix = async prefix => {
 	if (useRedis) {
 		try {
-			let cursor = 0;
+			let cursor = '0';
 			do {
 				const result = await redis.scan(cursor, { match: `${prefix}*`, count: 100 });
-				cursor = result[0];
+				cursor = String(result[0] ?? '0');
 				const keys = result[1];
 				if (keys.length > 0) {
 					await redis.del(...keys);
 				}
-			} while (cursor !== 0);
+			} while (cursor !== '0');
 		} catch (err) {
 			console.warn(`[CACHE] Redis prefix invalidation error for "${prefix}":`, err.message);
 		}

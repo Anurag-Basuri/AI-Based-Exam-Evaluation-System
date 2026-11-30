@@ -9,11 +9,11 @@ const activityLogSchema = new mongoose.Schema(
 		},
 		user: {
 			type: mongoose.Schema.Types.ObjectId,
-			refPath: 'userModel',
+			ref: 'User',
 		},
 		userModel: {
 			type: String,
-			enum: ['Student', 'Teacher'],
+			enum: ['User', 'Student', 'Teacher'],
 		},
 		details: {
 			type: String,
@@ -109,7 +109,7 @@ issueSchema.pre('save', function (next) {
 		this.activityLog.push({
 			action: 'created',
 			user: this.student,
-			userModel: 'Student',
+			userModel: 'User',
 			details: 'Issue created by student.',
 		});
 	}
@@ -125,7 +125,7 @@ issueSchema.methods.markResolved = function (teacherId, reply) {
 	this.activityLog.push({
 		action: 'resolved',
 		user: teacherId,
-		userModel: 'Teacher',
+		userModel: 'User',
 		details: 'Issue marked as resolved.',
 	});
 };
