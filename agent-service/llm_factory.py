@@ -195,7 +195,7 @@ def _build_llm(provider: str, api_key: str, model: Optional[str] = None) -> Base
         "base_url": base_urls[provider],
         "temperature": LLM_TEMPERATURE,
         "max_tokens": LLM_MAX_TOKENS,
-        "timeout": httpx.Timeout(LLM_REQUEST_TIMEOUT, connect=5.0),
+        "timeout": float(LLM_REQUEST_TIMEOUT),
         "max_retries": 0,
     }
     if provider == "openrouter":
