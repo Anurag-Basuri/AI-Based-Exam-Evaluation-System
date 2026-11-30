@@ -276,6 +276,9 @@ const TakeExam = () => {
 				isReviewing={isReviewing}
 				onSubmit={() => setShowSubmitConfirm(true)}
 				disabled={autoSubmitting}
+				saving={saving}
+				autoSubmitting={autoSubmitting}
+				questionStats={questionStats}
 			/>
 		</ExamLayout>
 	);

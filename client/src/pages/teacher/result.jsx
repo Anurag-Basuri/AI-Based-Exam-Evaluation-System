@@ -37,6 +37,7 @@ const StatCard = ({ label, value, icon, color }) => (
 
 const statusConfig = {
 	submitted: { label: 'Submitted', color: '#3b82f6', icon: '📥', bg: 'bg-blue-50 dark:bg-blue-500/10', text: 'text-blue-700 dark:text-blue-400', border: 'border-blue-200 dark:border-blue-500/30' },
+	evaluating: { label: 'Evaluating', color: '#f59e0b', icon: '⚡', bg: 'bg-amber-50 dark:bg-amber-500/10', text: 'text-amber-700 dark:text-amber-400', border: 'border-amber-200 dark:border-amber-500/30' },
 	evaluated: { label: 'Evaluated', color: '#10b981', icon: '🤖', bg: 'bg-emerald-50 dark:bg-emerald-500/10', text: 'text-emerald-700 dark:text-emerald-400', border: 'border-emerald-200 dark:border-emerald-500/30' },
 	published: { label: 'Published', color: '#8b5cf6', icon: '✅', bg: 'bg-purple-50 dark:bg-purple-500/10', text: 'text-purple-700 dark:text-purple-400', border: 'border-purple-200 dark:border-purple-500/30' },
 	'in-progress': { label: 'In Progress', color: '#f59e0b', icon: '⏳', bg: 'bg-amber-50 dark:bg-amber-500/10', text: 'text-amber-700 dark:text-amber-400', border: 'border-amber-200 dark:border-amber-500/30' },
@@ -45,14 +46,12 @@ const statusConfig = {
 const ScoreDistributionChart = ({ submissions }) => {
 	const data = React.useMemo(() => {
 		const bins = Array(10).fill(0);
-		let total = 0;
 		submissions.forEach(s => {
 			if (s.score !== null && s.maxScore > 0) {
 				const percentage = (s.score / s.maxScore) * 100;
 				// Clamp to 0-9 index
 				const binIndex = Math.min(9, Math.floor(percentage / 10));
 				bins[binIndex]++;
-				total++;
 			}
 		});
 
@@ -384,6 +383,7 @@ const ExamSubmissionsDetail = () => {
 						<option value="all">Filter by Status</option>
 						<option value="in-progress">In Progress</option>
 						<option value="submitted">Submitted</option>
+						<option value="evaluating">Evaluating</option>
 						<option value="evaluated">Evaluated</option>
 						<option value="published">Published</option>
 					</select>

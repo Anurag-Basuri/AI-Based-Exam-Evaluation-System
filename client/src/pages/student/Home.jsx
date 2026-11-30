@@ -87,7 +87,7 @@ const StudentHome = () => {
 				? submissions.reduce((acc, s) => {
 						const st = s.status?.toLowerCase() || 'pending';
 						if (st === 'in-progress' || st === 'started') acc.inProgress += 1;
-						else if (st === 'submitted') acc.submitted += 1;
+						else if (st === 'submitted' || st === 'evaluating') acc.submitted += 1;
 						else if (st === 'evaluated' || st === 'published') acc.evaluated += 1;
 						acc.total += 1;
 						return acc;
@@ -254,7 +254,7 @@ const StudentHome = () => {
 									<div
 										key={sub.id}
 										onClick={() => {
-											if (isOngoing) navigate(`/student/take-exam/${sub.id}`);
+											if (isOngoing) navigate(`/student/take/${sub.id}`);
 											else navigate('/student/results');
 										}}
 										className="group flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-xl border border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 hover:border-emerald-200 dark:hover:border-emerald-500/30 hover:shadow-md transition-all cursor-pointer"

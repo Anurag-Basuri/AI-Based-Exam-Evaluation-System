@@ -9,7 +9,8 @@ import { Search, Rocket, Play, RefreshCcw, FileText, CheckCircle, Clock } from '
 const statusStyles = {
     'in-progress': { colorClass: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/20', label: 'In Progress', icon: <Clock className="w-4 h-4" /> },
     started: { colorClass: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/20', label: 'Started', icon: <Clock className="w-4 h-4" /> },
-    submitted: { colorClass: 'text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20', label: 'Evaluating...', icon: <RefreshCcw className="w-4 h-4 animate-spin" /> },
+    submitted: { colorClass: 'text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20', label: 'Submitted', icon: <RefreshCcw className="w-4 h-4 animate-spin" /> },
+    evaluating: { colorClass: 'text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20', label: 'Evaluating...', icon: <RefreshCcw className="w-4 h-4 animate-spin" /> },
     evaluated: { colorClass: 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20', label: 'Evaluated', icon: <CheckCircle className="w-4 h-4" /> },
     published: { colorClass: 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20', label: 'Published', icon: <CheckCircle className="w-4 h-4" /> },
     pending: { colorClass: 'text-gray-700 dark:text-gray-400 bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700', label: 'Pending', icon: <Clock className="w-4 h-4" /> },
@@ -30,7 +31,7 @@ const PreviousExamCard = ({ submission, onContinue, isContinuing }) => {
                         {submission.examTitle}
                     </h3>
                     <p className="text-sm text-[var(--text-muted)] font-medium">
-                        {new Date(submission.createdAt || Date.now()).toLocaleDateString(undefined, {
+                        {new Date(submission.createdAt || submission.startedAt || submission.submittedAt || Date.now()).toLocaleDateString(undefined, {
                             year: 'numeric',
                             month: 'short',
                             day: 'numeric',
@@ -162,7 +163,7 @@ const StudentExams = () => {
         setContinuingId(sub.id);
         try {
             navigate(`/student/take/${encodeURIComponent(sub.id)}`);
-        } catch (e) {
+        } catch {
             toastError('Could not open exam.');
             setContinuingId('');
         }

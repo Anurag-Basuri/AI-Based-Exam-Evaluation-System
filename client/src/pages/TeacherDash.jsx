@@ -71,21 +71,20 @@ const TeacherDash = () => {
 		const onNewIssue = i => {
 			if (i?.status === 'open') setOpenIssuesCount(c => c + 1);
 		};
-		const onIssueUpdate = ({ issue, oldStatus }) => {
-			if (!issue) return;
-			if (issue.status === 'open' && oldStatus !== 'open') setOpenIssuesCount(c => c + 1);
-			if (issue.status !== 'open' && oldStatus === 'open') setOpenIssuesCount(c => Math.max(0, c - 1));
-		};
+		const onIssueUpdate = () => fetchOpenIssues();
+		const onIssuesUpdated = () => fetchOpenIssues();
 		const onIssueDeleted = () => fetchOpenIssues();
 
 		socket.on('new-issue', onNewIssue);
 		socket.on('issue-update', onIssueUpdate);
+		socket.on('issues-updated', onIssuesUpdated);
 		socket.on('issue-deleted', onIssueDeleted);
 
 		return () => {
 			mounted = false;
 			socket.off('new-issue', onNewIssue);
 			socket.off('issue-update', onIssueUpdate);
+			socket.off('issues-updated', onIssuesUpdated);
 			socket.off('issue-deleted', onIssueDeleted);
 		};
 	}, [socket]);

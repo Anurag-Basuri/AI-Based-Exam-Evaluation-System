@@ -79,8 +79,8 @@ export default function Signup() {
 
 		if (!formData.password) {
 			newErrors.password = 'Password is required.';
-		} else if (formData.password.length < 6) {
-			newErrors.password = 'Password must be at least 6 characters.';
+		} else if (formData.password.length < 8) {
+			newErrors.password = 'Password must be at least 8 characters.';
 		}
 
 		return newErrors;
@@ -88,7 +88,7 @@ export default function Signup() {
 
 	const calculatePasswordStrength = (password) => {
 		let strength = 0;
-		if (password.length >= 6) strength++;
+		if (password.length >= 8) strength++;
 		if (password.length >= 10) strength++;
 		if (/[A-Z]/.test(password)) strength++;
 		if (/[0-9]/.test(password)) strength++;
@@ -316,7 +316,7 @@ export default function Signup() {
 									name="password"
 									type={showPassword ? 'text' : 'password'}
 									className={`form-input ${errors.password ? 'has-error' : ''}`}
-									placeholder="At least 6 characters"
+									placeholder="At least 8 characters"
 									value={formData.password}
 									onChange={handleInputChange}
 								/>

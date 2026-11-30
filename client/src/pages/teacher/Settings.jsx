@@ -5,7 +5,8 @@ import {
 	updateTeacherProfile,
 	changeTeacherPassword,
 	exportTeacherProfileCsv,
-	exportTeacherExamsCsv
+	exportTeacherExamsCsv,
+	getTeacherDashboardStats,
 } from '../../services/teacherServices.js';
 import { resendVerification } from '../../services/apiServices.js';
 import { downloadFile } from '../../utils/exportUtils.js';
@@ -14,7 +15,7 @@ import Alert from '../../components/ui/Alert.jsx';
 import { User, Shield, Download, Mail, Phone, MapPin, CheckCircle, AlertTriangle, RefreshCcw, Building2 } from 'lucide-react';
 
 const TeacherSettings = () => {
-	const { user, isEmailVerified } = useAuth();
+	const { user, setUser, isEmailVerified } = useAuth();
 
 	// Initial state structure matching the backend schema
 	const initialProfileState = {
@@ -37,34 +38,58 @@ const TeacherSettings = () => {
 	const [originalProfile, setOriginalProfile] = useState(initialProfileState);
 	const [isDirty, setIsDirty] = useState(false);
 
-	// Load user data
+	// Helper to safely parse address
+	const parseAddress = addr => {
+		if (!addr) return { street: '', city: '', state: '', postalCode: '', country: '' };
+		if (typeof addr === 'string') return { street: addr, city: '', state: '', postalCode: '', country: '' };
+		return {
+			street: addr.street || '',
+			city: addr.city || '',
+			state: addr.state || '',
+			postalCode: addr.postalCode || '',
+			country: addr.country || '',
+		};
+	};
+
+	const applyTeacherData = React.useCallback(t => {
+		if (!t) return;
+		const loadedProfile = {
+			username: t.username || '',
+			fullname: t.fullname || '',
+			email: t.email || '',
+			phonenumber: t.phonenumber || '',
+			department: t.department || '',
+			address: parseAddress(t.addressObj || t.address),
+		};
+		setProfile(loadedProfile);
+		setOriginalProfile(loadedProfile);
+	}, []);
+
+	// Hydrate immediately from AuthContext user
 	useEffect(() => {
 		if (user) {
-			// Helper to safely parse address
-			const parseAddress = (addr) => {
-				if (!addr) return { street: '', city: '', state: '', postalCode: '', country: '' };
-				if (typeof addr === 'string') return { street: addr, city: '', state: '', postalCode: '', country: '' };
-				return {
-					street: addr.street || '',
-					city: addr.city || '',
-					state: addr.state || '',
-					postalCode: addr.postalCode || '',
-					country: addr.country || '',
-				};
-			};
-
-			const loadedProfile = {
-				username: user.username || '',
-				fullname: user.fullname || '',
-				email: user.email || '',
-				phonenumber: user.phonenumber || '',
-				department: user.department || '',
-				address: parseAddress(user.address),
-			};
-			setProfile(loadedProfile);
-			setOriginalProfile(loadedProfile);
+			applyTeacherData(user);
 		}
-	}, [user]);
+	}, [user, applyTeacherData]);
+
+	// Fetch fresh teacher fields from server once on mount
+	useEffect(() => {
+		let mounted = true;
+		(async () => {
+			try {
+				const stats = await safeApiCall(getTeacherDashboardStats);
+				if (mounted && stats?.teacher) {
+					applyTeacherData(stats.teacher);
+				}
+			} catch {
+				/* fall back cleanly to AuthContext user */
+			}
+		})();
+
+		return () => {
+			mounted = false;
+		};
+	}, [applyTeacherData]);
 
 	// Check for changes
 	useEffect(() => {
@@ -139,10 +164,17 @@ const TeacherSettings = () => {
 				return;
 			}
 
-			await safeApiCall(updateTeacherProfile, payload);
+			const updated = await safeApiCall(updateTeacherProfile, payload);
 
-			// Update original profile to match new state
+			// Update original profile and AuthContext user to match new state
 			setOriginalProfile(JSON.parse(JSON.stringify(profile)));
+			if (setUser && updated) {
+				setUser(prev => ({
+					...(prev || {}),
+					...updated,
+					address: updated.addressObj || updated.address || payload.address || prev?.address,
+				}));
+			}
 			setMessage({ type: 'success', text: 'Profile updated successfully.' });
 		} catch (err) {
 			setMessage({ type: 'error', text: err?.message || 'Failed to update profile.' });
@@ -391,7 +423,7 @@ const TeacherSettings = () => {
 									try {
 										const data = await exportTeacherProfileCsv();
 										downloadFile(data, 'teacher_profile.csv');
-									} catch (err) {
+									} catch {
 										setMessage({ type: 'error', text: 'Failed to download profile CSV.' });
 									}
 								}}
@@ -406,7 +438,7 @@ const TeacherSettings = () => {
 									try {
 										const data = await exportTeacherExamsCsv();
 										downloadFile(data, 'teacher_exams.csv');
-									} catch (err) {
+									} catch {
 										setMessage({ type: 'error', text: 'Failed to download exams CSV.' });
 									}
 								}}

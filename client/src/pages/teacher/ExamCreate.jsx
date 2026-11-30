@@ -153,10 +153,10 @@ const ExamCreate = () => {
 	const loadQuestions = useCallback(async () => {
 		setLoadingQ(true);
 		try {
-			const response = await safeApiCall(getTeacherQuestions);
+			const response = await safeApiCall(getTeacherQuestions, { limit: 100 });
 			const items = Array.isArray(response) ? response : response?.items || [];
 			setQuestions(Array.isArray(items) ? items : []);
-		} catch (e) {
+		} catch {
 			toastError('Failed to load questions');
 		} finally {
 			setLoadingQ(false);
@@ -283,10 +283,9 @@ const ExamCreate = () => {
 			} else {
 				success('Question created');
 			}
+			setShowCreateQuestion(false);
 		} catch (e) {
 			toastError(e?.message || 'Failed to create question');
-		} finally {
-			setShowCreateQuestion(false);
 		}
 	};
 

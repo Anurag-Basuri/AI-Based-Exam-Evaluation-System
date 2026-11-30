@@ -32,8 +32,8 @@ export default function VerifyEmail() {
 				const result = await verifyEmail(token);
 				if (result?.data?.authToken) {
 					setToken({ accessToken: result.data.authToken });
-					setIsEmailVerified(true);
 				}
+				setIsEmailVerified(true);
 				setStatus('success');
 				setTimeout(() => {
 					if (isAuthenticated) {

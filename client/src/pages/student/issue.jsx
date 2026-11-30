@@ -9,6 +9,7 @@ import {
 	createIssue,
 	getMySubmissionsForIssues,
 	deleteIssue,
+	normalizeIssue,
 } from '../../services/studentServices.js';
 
 const statusStyles = {
@@ -304,15 +305,20 @@ const StudentIssues = () => {
 			toast.error('Live updates unavailable', { description: err?.message || '' });
 		};
 
-		const onIssueUpdate = updatedIssue => {
+		const onIssueUpdate = rawIssue => {
+			const updatedIssue = normalizeIssue(rawIssue);
+			if (!updatedIssue.id) return;
 			setIssues(prev =>
 				prev.map(issue => (issue.id === updatedIssue.id ? updatedIssue : issue)),
 			);
 			toast.info(`Status for "${updatedIssue.examTitle}" is now ${updatedIssue.status}.`);
 		};
 
-		const onNewIssue = newIssue => {
-			if (newIssue.student?._id === user.id) {
+		const onNewIssue = rawIssue => {
+			const newIssue = normalizeIssue(rawIssue);
+			const issueStudentId = String(newIssue.student?._id ?? newIssue.student ?? '');
+			const currentUserId = String(user?.id ?? user?._id ?? '');
+			if (newIssue.id && issueStudentId && issueStudentId === currentUserId) {
 				setIssues(prev => {
 					if (prev.some(issue => issue.id === newIssue.id)) {
 						return prev;

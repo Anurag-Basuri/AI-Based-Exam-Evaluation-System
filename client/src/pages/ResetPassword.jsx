@@ -11,7 +11,6 @@ export default function ResetPassword() {
 	const { theme, toggleTheme } = useTheme();
 	const [searchParams] = useSearchParams();
 	const token = searchParams.get('token') || '';
-	const role = searchParams.get('role') || 'student';
 
 	const [password, setPassword] = useState('');
 	const [confirmPassword, setConfirmPassword] = useState('');

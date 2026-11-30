@@ -12,11 +12,24 @@ import {
 	addInternalNote,
 	bulkResolveIssues,
 } from '../../services/teacherServices.js';
-import { useAuth } from '../../hooks/useAuth.js';
 import { 
     MessageSquare, AlertCircle, CheckCircle2, ChevronDown, 
     X, Send, Plus, Filter, Circle, Clock, CheckCircle, Search, User
 } from 'lucide-react';
+
+const formatIssueDate = (val, options) => {
+	if (!val) return '—';
+	const d = new Date(val);
+	if (Number.isNaN(d.getTime())) return String(val);
+	return options ? d.toLocaleDateString(undefined, options) : d.toLocaleDateString();
+};
+
+const formatIssueDateTime = val => {
+	if (!val) return '—';
+	const d = new Date(val);
+	if (Number.isNaN(d.getTime())) return String(val);
+	return d.toLocaleString();
+};
 
 const MOBILE_BREAKPOINT = 1024;
 
@@ -41,7 +54,7 @@ const StatusDropdown = ({ currentStatus, issueId, onUpdate, disabled }) => {
 	const [isOpen, setIsOpen] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const dropdownRef = useRef(null);
-	const { toast } = useToast();
+	const toast = useToast();
 
 	const config = statusStyles[currentStatus] || statusStyles.open;
 
@@ -124,7 +137,7 @@ const IssueDetailPanel = ({ issueId, onClose, onUpdate, isMobile }) => {
 	const [note, setNote] = useState('');
 	const [isSaving, setIsSaving] = useState(false);
 	const [isAddingNote, setIsAddingNote] = useState(false);
-	const { toast } = useToast();
+	const toast = useToast();
 
 	useEffect(() => {
 		if (!issueId) return;
@@ -223,7 +236,7 @@ const IssueDetailPanel = ({ issueId, onClose, onUpdate, isMobile }) => {
 									</div>
 									<div className="col-span-2">
 										<div className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-wider mb-1">Reported</div>
-										<div className="font-medium text-[var(--text)]">{new Date(issue.createdAt).toLocaleString()}</div>
+										<div className="font-medium text-[var(--text)]">{formatIssueDateTime(issue.createdAtIso || issue.createdAt)}</div>
 									</div>
 								</div>
 							</div>
@@ -354,7 +367,7 @@ const IssueRow = ({ issue, onSelect, onToggleSelect, isChecked, isSelected, onUp
 				/>
 			</td>
 			<td className="p-4 text-sm text-[var(--text-muted)]">
-				{new Date(issue.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+				{formatIssueDate(issue.createdAtIso || issue.createdAt, { month: 'short', day: 'numeric' })}
 			</td>
 		</tr>
 	);
@@ -398,7 +411,7 @@ const IssueCard = ({ issue, onSelect, onToggleSelect, isChecked, isSelected, onU
 					<span className="text-[var(--text-muted)] font-medium text-xs uppercase tracking-wider">Reported</span>
 					<span className="font-bold text-[var(--text)] flex items-center gap-1.5">
 						<Clock className="w-3.5 h-3.5" />
-						{new Date(issue.createdAt).toLocaleDateString()}
+						{formatIssueDate(issue.createdAtIso || issue.createdAt)}
 					</span>
 				</div>
 			</div>
@@ -414,8 +427,7 @@ const TeacherIssues = () => {
 	const [selectedIssueId, setSelectedIssueId] = useState(null);
 	const [selectedIssueIds, setSelectedIssueIds] = useState([]);
 	const [isMobile, setIsMobile] = useState(window.innerWidth < MOBILE_BREAKPOINT);
-	const { toast } = useToast();
-	const { user } = useAuth();
+	const toast = useToast();
 
 	useEffect(() => {
 		const handleResize = () => setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
@@ -467,7 +479,7 @@ const TeacherIssues = () => {
 	const handleBulkResolve = async reply => {
 		try {
 			const res = await safeApiCall(bulkResolveIssues, selectedIssueIds, reply);
-			toast.success(`Resolved ${res.modifiedCount} issues successfully!`);
+			toast.success(`Resolved ${res?.updatedCount ?? res?.modifiedCount ?? 0} issues successfully!`);
 			
 			// Refresh issues
 			const data = await safeApiCall(getTeacherIssues);

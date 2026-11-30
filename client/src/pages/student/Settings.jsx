@@ -15,7 +15,7 @@ import Alert from '../../components/ui/Alert.jsx';
 import { User, Shield, Download, Mail, Phone, MapPin, CheckCircle, AlertTriangle, RefreshCcw } from 'lucide-react';
 
 const StudentSettings = () => {
-	const { user, isEmailVerified } = useAuth();
+	const { isEmailVerified } = useAuth();
 
 	// Initial state structure matching the backend schema
 	const initialProfileState = {
@@ -488,7 +488,7 @@ const StudentSettings = () => {
 									try {
 										const data = await exportStudentProfileCsv();
 										downloadFile(data, 'student_profile.csv');
-									} catch (err) {
+									} catch {
 										setMessage({ type: 'error', text: 'Failed to download profile CSV.' });
 									}
 								}}
@@ -503,7 +503,7 @@ const StudentSettings = () => {
 									try {
 										const data = await exportStudentSubmissionsCsv();
 										downloadFile(data, 'student_submissions.csv');
-									} catch (err) {
+									} catch {
 										setMessage({ type: 'error', text: 'Failed to download submissions CSV.' });
 									}
 								}}

@@ -102,6 +102,13 @@ const ExamEdit = () => {
 	const [editQuestion, setEditQuestion] = useState(null);
 
 	const toISO = v => (v ? new Date(v).toISOString() : null);
+	const toLocalDateTimeInput = v => {
+		if (!v) return '';
+		const d = new Date(v);
+		if (Number.isNaN(d.getTime())) return '';
+		const pad = n => String(n).padStart(2, '0');
+		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+	};
 
 	const loadAll = useCallback(async () => {
 		setLoading(true);
@@ -113,10 +120,8 @@ const ExamEdit = () => {
 				description: exam.description,
 				instructions: exam.instructions,
 				duration: exam.duration,
-				startTime: exam.startTime
-					? new Date(exam.startTime).toISOString().slice(0, 16)
-					: '',
-				endTime: exam.endTime ? new Date(exam.endTime).toISOString().slice(0, 16) : '',
+				startTime: toLocalDateTimeInput(exam.startTime),
+				endTime: toLocalDateTimeInput(exam.endTime),
 				autoPublishResults: exam.autoPublishResults,
 			});
 			setAiPolicy({
@@ -130,8 +135,9 @@ const ExamEdit = () => {
 			setStatus(exam.status);
 			setSelectedIds(new Set((exam.questions || []).map(q => q._id || q)));
 			
-			const bank = await safeApiCall(getTeacherQuestions);
-			setQuestions(Array.isArray(bank?.items) ? bank.items : []);
+			const bank = await safeApiCall(getTeacherQuestions, { limit: 100 });
+			const items = Array.isArray(bank) ? bank : bank?.items || [];
+			setQuestions(Array.isArray(items) ? items : []);
 		} catch (e) {
 			setErrorBanner(e?.message || 'Failed to load exam');
 			toastError('Failed to load exam details');
@@ -242,8 +248,10 @@ const ExamEdit = () => {
 
 	const handleSaveQuestion = async values => {
 		try {
-			const saved = await safeApiCall(updateTeacherQuestion, editQuestion.id, values);
-			setQuestions(prev => prev.map(q => (q.id === saved.id ? saved : q)));
+			const targetId = editQuestion?.id || editQuestion?._id;
+			const saved = await safeApiCall(updateTeacherQuestion, targetId, values);
+			const savedId = saved?.id || saved?._id || targetId;
+			setQuestions(prev => prev.map(q => ((q.id || q._id) === savedId ? saved : q)));
 			success('Question updated');
 			setShowQModal(false);
 			setEditQuestion(null);

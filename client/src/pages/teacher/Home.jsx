@@ -297,7 +297,17 @@ const TeacherHome = () => {
 							</div>
 						) : (
 							(data.recentSubmissions || []).map(s => (
-								<div key={s._id || s.id} onClick={() => navigate(`/teacher/grade/${s._id || s.id}`)} className="group flex items-center gap-4 p-3 rounded-2xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-all cursor-pointer">
+								<div
+									key={s._id || s.id}
+									onClick={() =>
+										navigate(
+											s.exam?._id
+												? `/teacher/results/${s.exam._id}/grade/${s._id || s.id}`
+												: `/teacher/grade/${s._id || s.id}`,
+										)
+									}
+									className="group flex items-center gap-4 p-3 rounded-2xl border border-transparent hover:border-gray-200 dark:hover:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-all cursor-pointer"
+								>
 									<div className="w-11 h-11 rounded-xl bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-black text-lg group-hover:scale-110 transition-transform">
 										{(s.student?.fullname || s.student?.username || 'S')[0].toUpperCase()}
 									</div>
@@ -310,9 +320,9 @@ const TeacherHome = () => {
 										</div>
 									</div>
 									<div className="flex flex-col items-end gap-1.5">
-										<StatusBadge status={s.status ?? s.grade ?? 'pending'} />
+										<StatusBadge status={s.status ?? 'pending'} />
 										<span className="font-black text-sm text-gray-900 dark:text-white">
-											{s.grade ?? (s.score !== undefined ? String(s.score) : '—')}
+											{s.totalMarks ?? s.grade ?? (s.score !== undefined ? String(s.score) : '—')}
 										</span>
 									</div>
 								</div>

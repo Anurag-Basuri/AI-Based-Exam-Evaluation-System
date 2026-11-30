@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useParams } from 'react-router-dom';
 import {
 	safeApiCall,
 	getMySubmissions,
@@ -30,6 +31,11 @@ const statusStyles = {
 		icon: <RefreshCcw className="w-4 h-4" />,
 		colorClass: 'text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/10 border-blue-200 dark:border-blue-500/20',
 	},
+	evaluating: {
+		label: 'Evaluating',
+		icon: <RefreshCcw className="w-4 h-4 animate-spin" />,
+		colorClass: 'text-indigo-700 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20',
+	},
 	evaluated: {
 		label: 'Evaluated',
 		icon: <CheckCircle className="w-4 h-4" />,
@@ -49,17 +55,21 @@ const statusStyles = {
 
 // --- Detailed Answer Breakdown Component ---
 const AnswerDetail = ({ answer, evaluation }) => {
-	const question = answer.question;
+	const question = answer?.question;
+	if (!question) {
+		return null;
+	}
 	const isMCQ = question.type === 'multiple-choice';
 	const marks = evaluation?.evaluation?.marks ?? 0;
 	const remarks = evaluation?.evaluation?.remarks;
 
 	let studentResponse;
 	if (isMCQ) {
-		const selectedOption = question.options.find(
+		const options = Array.isArray(question.options) ? question.options : [];
+		const selectedOption = options.find(
 			opt => String(opt._id) === String(answer.responseOption),
 		);
-		const correctOption = question.options.find(opt => opt.isCorrect);
+		const correctOption = options.find(opt => opt.isCorrect);
 		studentResponse = (
 			<div className="space-y-2">
 				<p className="text-[var(--text)]">
@@ -93,10 +103,10 @@ const AnswerDetail = ({ answer, evaluation }) => {
 	return (
 		<div className="border-t border-[var(--border)] py-6 first:border-0">
 			<div className="flex justify-between items-start mb-4 gap-4">
-				<h5 className="font-bold text-lg text-[var(--text)] flex-1 leading-snug">{question.text}</h5>
+				<h5 className="font-bold text-lg text-[var(--text)] flex-1 leading-snug">{question?.text || 'Question unavailable'}</h5>
 				<div className="shrink-0 bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 text-indigo-700 dark:text-indigo-400 px-3 py-1.5 rounded-lg font-black text-sm flex items-center gap-1.5">
 					<Award className="w-4 h-4" />
-					<span>{marks} / {question.max_marks}</span>
+					<span>{marks} / {question?.max_marks ?? 0}</span>
 				</div>
 			</div>
 			<div className="text-sm">
@@ -252,13 +262,19 @@ const ResultCard = ({ result, onViewDetails }) => {
 					{result.submittedAt && (
 						<div className="text-sm font-medium text-[var(--text-muted)] flex items-center gap-2 mb-6">
 							<Clock className="w-4 h-4" />
-							Submitted: {new Date(result.submittedAt).toLocaleDateString(undefined, {
-								year: 'numeric',
-								month: 'short',
-								day: 'numeric',
-								hour: '2-digit',
-								minute: '2-digit'
-							})}
+							Submitted:{' '}
+							{(() => {
+								const d = new Date(result.submittedAt);
+								return Number.isNaN(d.getTime())
+									? String(result.submittedAt)
+									: d.toLocaleDateString(undefined, {
+											year: 'numeric',
+											month: 'short',
+											day: 'numeric',
+											hour: '2-digit',
+											minute: '2-digit',
+									  });
+							})()}
 						</div>
 					)}
 				</div>
@@ -322,12 +338,17 @@ const ResultCard = ({ result, onViewDetails }) => {
 };
 
 const StudentResults = () => {
+	const { id: routeResultId } = useParams();
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState('');
 	const [results, setResults] = useState([]);
 	const [query, setQuery] = useState('');
 	const [status, setStatus] = useState('all');
-	const [viewingResultId, setViewingResultId] = useState(null);
+	const [viewingResultId, setViewingResultId] = useState(() => routeResultId || null);
+
+	useEffect(() => {
+		if (routeResultId) setViewingResultId(routeResultId);
+	}, [routeResultId]);
 
 	const loadResults = useCallback(async (force = false) => {
 		setLoading(true);
@@ -359,6 +380,7 @@ const StudentResults = () => {
 		const counts = {
 			all: results.length,
 			evaluated: 0,
+			evaluating: 0,
 			submitted: 0,
 			pending: 0,
 			flagged: 0,
@@ -374,6 +396,7 @@ const StudentResults = () => {
 	const filterOptions = [
 		{ key: 'all', label: 'All' },
 		{ key: 'published', label: 'Published' },
+		{ key: 'evaluating', label: 'Evaluating' },
 		{ key: 'submitted', label: 'Submitted' },
 	];
 

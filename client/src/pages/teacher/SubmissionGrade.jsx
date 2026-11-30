@@ -1,5 +1,6 @@
 import React from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+// eslint-disable-next-line no-unused-vars
 import { motion, AnimatePresence } from 'framer-motion';
 import { useToast } from '../../components/ui/Toaster.jsx';
 import PageHeader from '../../components/ui/PageHeader.jsx';
@@ -217,14 +218,18 @@ const AiInsight = ({ meta }) => {
 };
 
 const AnswerCard = ({ idx, answer, evaluation, onUpdate, disabled, isUnsaved }) => {
-	const question = answer.question;
-	const isMCQ = question.type === 'multiple-choice';
+	const question = answer?.question;
+	const isMCQ = question?.type === 'multiple-choice';
 	const aiEval = evaluation?.evaluation;
 	const teacherEval = aiEval?.evaluator === 'teacher';
 
 	const marks = aiEval?.marks ?? 0;
 	const remarks = aiEval?.remarks ?? '';
-	const maxMarks = question.max_marks || 0;
+	const maxMarks = question?.max_marks || 0;
+
+	if (!question) {
+		return null;
+	}
 
 	const clampMarks = value => {
 		const num = Number(value);
@@ -423,10 +428,18 @@ const TeacherSubmissionGrade = () => {
 		const loadData = async () => {
 			setLoading(true);
 			try {
-				const [subData, allSubs] = await Promise.all([
-					TeacherSvc.safeApiCall(TeacherSvc.getSubmissionForGrading, submissionId),
-					TeacherSvc.safeApiCall(TeacherSvc.getTeacherSubmissions, examId),
-				]);
+				const subData = await TeacherSvc.safeApiCall(
+					TeacherSvc.getSubmissionForGrading,
+					submissionId,
+				);
+				const resolvedId =
+					examId ||
+					subData?.exam?._id ||
+					subData?.exam?.id ||
+					(typeof subData?.exam === 'string' ? subData.exam : '');
+				const allSubs = resolvedId
+					? await TeacherSvc.safeApiCall(TeacherSvc.getTeacherSubmissions, resolvedId)
+					: [];
 
 				setSubmission(subData);
 				setAllSubmissions(allSubs || []);
@@ -498,8 +511,15 @@ const TeacherSubmissionGrade = () => {
 	let max = 0;
 	let gradedCount = 0;
 
-	submission.answers.forEach(ans => {
-		const q = ans.question;
+	const resolvedExamId =
+		examId ||
+		submission.exam?._id ||
+		submission.exam?.id ||
+		(typeof submission.exam === 'string' ? submission.exam : '');
+
+	(submission.answers || []).forEach(ans => {
+		const q = ans?.question;
+		if (!q?._id) return;
 		const qid = String(q._id);
 		const qMax = Number(q.max_marks || 0);
 		max += qMax;
@@ -524,6 +544,9 @@ const TeacherSubmissionGrade = () => {
 	const nextSub =
 		currentIndex < allSubmissions.length - 1 ? allSubmissions[currentIndex + 1] : null;
 
+	const buildGradeRoute = id =>
+		resolvedExamId ? `/teacher/results/${resolvedExamId}/grade/${id}` : `/teacher/grade/${id}`;
+
 	const navigateToSubmission = id => {
 		if (unsavedCount > 0) {
 			setConfirmState({
@@ -532,22 +555,24 @@ const TeacherSubmissionGrade = () => {
 				message: 'You have unsaved changes. Discard them?',
 				confirmText: 'Discard',
 				variant: 'danger',
-				onConfirm: () => navigate(`/teacher/results/${examId}/grade/${id}`),
+				onConfirm: () => navigate(buildGradeRoute(id)),
 			});
 			return;
 		}
-		navigate(`/teacher/results/${examId}/grade/${id}`);
+		navigate(buildGradeRoute(id));
 	};
 
 	return (
 		<div className="min-h-screen bg-[var(--bg-secondary)] pb-20">
 			<PageHeader
-				title={`Grading: ${submission.student.fullname}`}
-				subtitle={`Exam: ${submission.exam.title}`}
+				title={`Grading: ${submission.student?.fullname || 'Student'}`}
+				subtitle={`Exam: ${submission.exam?.title || 'Exam'}`}
 				breadcrumbs={[
 					{ label: 'Home', to: '/teacher' },
 					{ label: 'Results', to: '/teacher/results' },
-					{ label: submission.exam.title, to: `/teacher/results/${examId}` },
+					...(resolvedExamId
+						? [{ label: submission.exam?.title || 'Exam', to: `/teacher/results/${resolvedExamId}` }]
+						: []),
 					{ label: 'Grade' },
 				]}
 				actions={[]}
@@ -598,8 +623,9 @@ const TeacherSubmissionGrade = () => {
 							</motion.div>
 						)}
 
-						{submission.answers.map((ans, i) => {
-							const qid = String(ans.question._id);
+						{(submission.answers || []).map((ans, i) => {
+							const qid = ans?.question?._id ? String(ans.question._id) : null;
+							if (!qid) return null;
 							const baseEval = evalsMap.get(qid);
 							const localUpdate = updatedEvals[qid];
 
@@ -690,7 +716,11 @@ const TeacherSubmissionGrade = () => {
 									)}
 								</button>
 								<button
-									onClick={() => navigate(`/teacher/results/${examId}`)}
+									onClick={() =>
+										navigate(
+											resolvedExamId ? `/teacher/results/${resolvedExamId}` : '/teacher/results',
+										)
+									}
 									className="w-full py-3 px-4 rounded-xl font-bold text-[var(--text-muted)] bg-[var(--bg)] border border-[var(--border)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text)] transition-colors"
 								>
 									Back to Results
@@ -709,8 +739,9 @@ const TeacherSubmissionGrade = () => {
 								Question Navigator
 							</h3>
 							<div className="grid grid-cols-5 gap-2">
-								{submission.answers.map((ans, i) => {
-									const qid = String(ans.question._id);
+								{(submission.answers || []).map((ans, i) => {
+									const qid = ans?.question?._id ? String(ans.question._id) : null;
+									if (!qid) return null;
 									const hasUnsaved = !!updatedEvals[qid];
 
 									return (

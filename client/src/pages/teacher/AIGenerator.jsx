@@ -12,7 +12,7 @@ const LIMITS = { total: 30, mcq: 30, subjective: 10 };
 
 export default function AIGenerator() {
     const navigate = useNavigate();
-    const { toast } = useToast();
+    const toast = useToast();
 
     const [classrooms, setClassrooms] = useState([]);
     const [loadingClassrooms, setLoadingClassrooms] = useState(true);
@@ -58,7 +58,7 @@ export default function AIGenerator() {
                 if (res && res.length > 0) {
                     setConfig(prev => ({ ...prev, classroomId: res[0]._id }));
                 }
-            } catch (error) {
+            } catch {
                 toast.error('Failed to load classrooms');
             } finally {
                 setLoadingClassrooms(false);

@@ -36,7 +36,7 @@ const STATUS_LABELS = {
 const formatDate = dateVal => {
 	if (!dateVal || dateVal === '—') return '—';
 	const d = new Date(dateVal);
-	if (isNaN(d.getTime())) return '—';
+	if (isNaN(d.getTime())) return typeof dateVal === 'string' ? dateVal : '—';
 	return d.toLocaleString(undefined, {
 		year: 'numeric',
 		month: 'short',
@@ -110,7 +110,7 @@ function ConfirmModal({ isOpen, onClose, onConfirm, config, loading }) {
 	);
 }
 
-function ExamCard({ exam, onAction, openModal }) {
+function ExamCard({ exam, openModal }) {
 	const navigate = useNavigate();
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [copied, setCopied] = useState(false);
@@ -119,8 +119,6 @@ function ExamCard({ exam, onAction, openModal }) {
 	const isDraft = status === 'draft';
 	const isScheduled = status === 'scheduled';
 	const isLive = status === 'live' || status === 'active';
-	const isCompleted = status === 'completed';
-	const isCancelled = status === 'cancelled';
 
 	useEffect(() => {
 		if (!menuOpen) return;
@@ -307,7 +305,7 @@ function ExamCard({ exam, onAction, openModal }) {
 							<span className="text-xs font-semibold">Questions</span>
 						</div>
 						<div className="font-bold text-gray-900 dark:text-white">
-							{exam.questions?.length || 0}
+							{exam.questionCount ?? exam.questions?.length ?? 0}
 						</div>
 					</div>
 					<div className="col-span-2 bg-gray-50 dark:bg-gray-800/50 rounded-xl p-3 border border-gray-100 dark:border-gray-800">
@@ -324,7 +322,7 @@ function ExamCard({ exam, onAction, openModal }) {
 				</div>
 
 				<div className="text-xs font-medium text-gray-500 dark:text-gray-400 mt-auto mb-4 bg-gray-100/50 dark:bg-gray-800/30 px-3 py-2 rounded-lg inline-flex items-center gap-2">
-					<CalendarClock className="h-3.5 w-3.5" /> Begins: {formatDate(exam.startAt)}
+					<CalendarClock className="h-3.5 w-3.5" /> Begins: {formatDate(exam.startTime || exam.startMs || exam.startAt)}
 				</div>
 
 				<button
@@ -359,7 +357,7 @@ function StatsCard({ stats, loading }) {
 		{ label: 'Total Exams', value: stats?.total ?? 0, color: 'indigo', icon: <CheckCircle2 className="h-6 w-6 text-indigo-500" />, bg: "bg-indigo-50 dark:bg-indigo-500/10", border: "border-indigo-100 dark:border-indigo-500/20" },
 		{ label: 'Drafts', value: stats?.draft ?? 0, color: 'gray', icon: <Rocket className="h-6 w-6 text-gray-500" />, bg: "bg-gray-50 dark:bg-gray-800", border: "border-gray-200 dark:border-gray-700" },
 		{ label: 'Scheduled', value: stats?.scheduled ?? 0, color: 'blue', icon: <CalendarClock className="h-6 w-6 text-blue-500" />, bg: "bg-blue-50 dark:bg-blue-500/10", border: "border-blue-100 dark:border-blue-500/20" },
-		{ label: 'Live Now', value: stats?.live ?? 0, color: 'rose', icon: <Activity className="h-6 w-6 text-rose-500" />, bg: "bg-rose-50 dark:bg-rose-500/10", border: "border-rose-100 dark:border-rose-500/20" },
+		{ label: 'Live Now', value: stats?.active ?? stats?.live ?? 0, color: 'rose', icon: <Activity className="h-6 w-6 text-rose-500" />, bg: "bg-rose-50 dark:bg-rose-500/10", border: "border-rose-100 dark:border-rose-500/20" },
 	];
 	return (
 		<div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
@@ -395,15 +393,15 @@ export default function TeacherExams() {
 	const [modalConfig, setModalConfig] = useState({ isOpen: false });
 	const [actionLoading, setActionLoading] = useState(false);
 
-	const navigate = useNavigate();
-	const { toast } = useToast();
+	const toast = useToast();
 
 	const loadStats = useCallback(async () => {
 		setStatsLoading(true);
 		try {
 			const res = await TeacherSvc.getExamStats();
 			setStats(res || {});
-		} catch (err) {
+		} catch {
+			/* stats banner falls back cleanly to zero counts */
 		} finally {
 			setStatsLoading(false);
 		}
