@@ -1,18 +1,55 @@
-import axios from 'axios';
 import { AgentSession } from '../models/agentSession.model.js';
 import Classroom from '../models/classroom.model.js';
 import Exam from '../models/exam.model.js';
 import Question from '../models/question.model.js';
 import { ensureClassroomHydrated } from '../services/knowledge.service.js';
-
-const AGENT_SERVICE_URL = process.env.AGENT_SERVICE_URL || 'http://localhost:8001';
+import {
+	AGENT_SERVICE_URL,
+	formatAgentHttpError,
+	requestAgentWithRetry,
+} from '../utils/agentClient.js';
 
 /**
- * Ensure ChromaDB has vectors for this classroom and restore Python's in-memory session
- * from MongoDB if the agent-service restarted since the session was created.
+ * Ensure Python's in-memory session exists (restoring from MongoDB if the agent-service
+ * restarted) and verify ChromaDB has vectors for this classroom once Python is awake.
  */
 async function ensurePythonSession(session) {
 	if (!session) return null;
+
+	let sessionData;
+	try {
+		const res = await requestAgentWithRetry(
+			{
+				method: 'get',
+				url: `${AGENT_SERVICE_URL}/sessions/${session.sessionId}`,
+				timeout: 15000,
+			},
+			{ maxAttempts: 4, baseDelayMs: 4000, maxDelayMs: 10000, label: 'GetPythonSession' },
+		);
+		sessionData = res.data;
+	} catch (err) {
+		if (err.response?.status !== 404) {
+			throw err;
+		}
+		const restoreRes = await requestAgentWithRetry(
+			{
+				method: 'post',
+				url: `${AGENT_SERVICE_URL}/sessions/${session.sessionId}/restore`,
+				data: {
+					classroom_id: String(session.classroomId),
+					teacher_id: String(session.teacherId),
+					config: session.config || {},
+					draft: Array.isArray(session.draft) ? session.draft : [],
+					messages: Array.isArray(session.messages) ? session.messages : [],
+					used_doc_ids: Array.isArray(session.usedDocIds) ? session.usedDocIds : [],
+					used_chunk_ids: Array.isArray(session.usedChunkIds) ? session.usedChunkIds : [],
+				},
+				timeout: 20000,
+			},
+			{ maxAttempts: 4, baseDelayMs: 4000, maxDelayMs: 10000, label: 'RestorePythonSession' },
+		);
+		sessionData = restoreRes.data;
+	}
 
 	const docIds =
 		Array.isArray(session.usedDocIds) && session.usedDocIds.length > 0
@@ -20,33 +57,10 @@ async function ensurePythonSession(session) {
 			: session.config?.selectedMaterials || [];
 
 	await ensureClassroomHydrated(session.classroomId, docIds).catch(err => {
-		console.warn('[Agent] Pre-session hydration warning:', err.message);
+		console.warn('[Agent] Post-session hydration warning:', err.message);
 	});
 
-	try {
-		const res = await axios.get(`${AGENT_SERVICE_URL}/sessions/${session.sessionId}`, {
-			timeout: 10000,
-		});
-		return res.data;
-	} catch (err) {
-		if (err.response?.status !== 404) {
-			throw err;
-		}
-		const restoreRes = await axios.post(
-			`${AGENT_SERVICE_URL}/sessions/${session.sessionId}/restore`,
-			{
-				classroom_id: String(session.classroomId),
-				teacher_id: String(session.teacherId),
-				config: session.config || {},
-				draft: Array.isArray(session.draft) ? session.draft : [],
-				messages: Array.isArray(session.messages) ? session.messages : [],
-				used_doc_ids: Array.isArray(session.usedDocIds) ? session.usedDocIds : [],
-				used_chunk_ids: Array.isArray(session.usedChunkIds) ? session.usedChunkIds : [],
-			},
-			{ timeout: 15000 },
-		);
-		return restoreRes.data;
-	}
+	return sessionData;
 }
 
 /**
@@ -144,50 +158,29 @@ export const createAgentSession = async (req, res) => {
 			}
 		}
 
-		// Ensure ChromaDB cache is warm in Python (restoring from MongoDB if restarted)
-		if (classroomId) {
-			await ensureClassroomHydrated(classroomId, config?.selectedMaterials || []).catch(err => {
-				console.warn('[Agent] Hydration before createSession warning:', err.message);
-			});
-		}
-
-		// Ask Python service to initialize a session (with retry for Render cold starts)
-		let pythonResponse;
-		let retries = 6;
-		while (retries > 0) {
-			try {
-				pythonResponse = await axios.post(
-					`${AGENT_SERVICE_URL}/sessions`,
-					{
-						classroom_id: classroomId,
-						teacher_id: String(teacherId),
-						config: config,
-					},
-					{ timeout: 25000 },
-				);
-				break;
-			} catch (err) {
-				const isColdStartError =
-					err.response?.status === 502 ||
-					err.response?.status === 504 ||
-					err.code === 'ECONNREFUSED' ||
-					err.code === 'ETIMEDOUT' ||
-					err.code === 'ECONNABORTED';
-
-				if (isColdStartError) {
-					console.warn(
-						`Agent service cold start detected (${err.message}). Retrying... (${retries - 1} attempts left)`,
-					);
-					retries--;
-					if (retries === 0) throw err;
-					await new Promise(resolve => setTimeout(resolve, 8000));
-				} else {
-					throw err;
-				}
-			}
-		}
+		// Wake & initialize Python session first (handles Render cold starts and 429 retries)
+		const pythonResponse = await requestAgentWithRetry(
+			{
+				method: 'post',
+				url: `${AGENT_SERVICE_URL}/sessions`,
+				data: {
+					classroom_id: classroomId,
+					teacher_id: String(teacherId),
+					config: config,
+				},
+				timeout: 25000,
+			},
+			{ maxAttempts: 6, baseDelayMs: 6000, maxDelayMs: 10000, label: 'CreateSession' },
+		);
 
 		const sessionId = pythonResponse.data.session_id;
+
+		// Hydrate ChromaDB once Python is confirmed awake (avoids wasting 35s on pre-wake timeouts)
+		if (classroomId) {
+			await ensureClassroomHydrated(classroomId, config?.selectedMaterials || []).catch(err => {
+				console.warn('[Agent] Hydration after createSession warning:', err.message);
+			});
+		}
 
 		await AgentSession.create({
 			sessionId,
@@ -203,7 +196,8 @@ export const createAgentSession = async (req, res) => {
 		});
 	} catch (error) {
 		console.error('Create Agent Session Error:', error.message);
-		res.status(500).json({ success: false, message: 'Failed to create agent session' });
+		const { status, message } = formatAgentHttpError(error, 'Failed to create agent session');
+		res.status(status).json({ success: false, message });
 	}
 };
 
@@ -220,20 +214,20 @@ export const streamSession = async (req, res) => {
 		if (String(session.teacherId) !== String(teacherId)) {
 			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
 		}
-		if (String(session.teacherId) !== String(teacherId)) {
-			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
-		}
 
 		await ensurePythonSession(session).catch(err => {
 			console.warn('[Agent] Session restore before stream warning:', err.message);
 		});
 
-		const response = await axios({
-			method: 'get',
-			url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/generate/stream`,
-			responseType: 'stream',
-			timeout: 120000,
-		});
+		const response = await requestAgentWithRetry(
+			{
+				method: 'get',
+				url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/generate/stream`,
+				responseType: 'stream',
+				timeout: 120000,
+			},
+			{ maxAttempts: 3, baseDelayMs: 3000, maxDelayMs: 8000, label: 'StreamGenerate' },
+		);
 
 		res.setHeader('Content-Type', 'text/event-stream');
 		res.setHeader('Cache-Control', 'no-cache');
@@ -243,7 +237,8 @@ export const streamSession = async (req, res) => {
 		pipeSseAndPersist(response.data, res, sessionId);
 	} catch (error) {
 		console.error('Stream Session Error:', error.message);
-		res.status(500).json({ success: false, message: 'Failed to stream agent session' });
+		const { status, message } = formatAgentHttpError(error, 'Failed to stream agent session');
+		res.status(status).json({ success: false, message });
 	}
 };
 
@@ -255,9 +250,6 @@ export const getSessionState = async (req, res) => {
 		const session = await AgentSession.findOne({ sessionId });
 		if (!session) {
 			return res.status(404).json({ success: false, message: 'Session not found in DB' });
-		}
-		if (String(session.teacherId) !== String(teacherId)) {
-			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
 		}
 		if (String(session.teacherId) !== String(teacherId)) {
 			return res.status(403).json({ success: false, message: 'Not authorized for this agent session' });
@@ -314,13 +306,16 @@ export const sendMessageToAgent = async (req, res) => {
 			});
 		}
 
-		const response = await axios({
-			method: 'post',
-			url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/message`,
-			data: { content },
-			responseType: 'stream',
-			timeout: 120000,
-		});
+		const response = await requestAgentWithRetry(
+			{
+				method: 'post',
+				url: `${AGENT_SERVICE_URL}/sessions/${sessionId}/message`,
+				data: { content },
+				responseType: 'stream',
+				timeout: 120000,
+			},
+			{ maxAttempts: 3, baseDelayMs: 3000, maxDelayMs: 8000, label: 'RefineSession' },
+		);
 
 		res.setHeader('Content-Type', 'text/event-stream');
 		res.setHeader('Cache-Control', 'no-cache');
@@ -330,7 +325,8 @@ export const sendMessageToAgent = async (req, res) => {
 		pipeSseAndPersist(response.data, res, sessionId, 'Draft updated.');
 	} catch (error) {
 		console.error('Send Message Error:', error.message);
-		res.status(500).json({ success: false, message: 'Failed to send message to agent' });
+		const { status, message } = formatAgentHttpError(error, 'Failed to send message to agent');
+		res.status(status).json({ success: false, message });
 	}
 };
 

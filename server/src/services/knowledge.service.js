@@ -2,8 +2,7 @@ import axios from 'axios';
 import { cloudinary } from '../db.js';
 import Classroom from '../models/classroom.model.js';
 import MaterialKnowledge from '../models/materialKnowledge.model.js';
-
-const AGENT_SERVICE_URL = process.env.AGENT_SERVICE_URL || 'http://localhost:8001';
+import { AGENT_SERVICE_URL, requestAgentWithRetry } from '../utils/agentClient.js';
 
 /**
  * Generate a signed Cloudinary download URL for raw study materials when needed.
@@ -144,13 +143,21 @@ export async function ensureClassroomHydrated(classroomId, docIds = []) {
 
 	let presentDocIds = new Set();
 	try {
-		const statsResp = await axios.get(`${AGENT_SERVICE_URL}/embed/stats/${classroomId}`, {
-			timeout: 5000,
-		});
+		const statsResp = await requestAgentWithRetry(
+			{
+				method: 'get',
+				url: `${AGENT_SERVICE_URL}/embed/stats/${classroomId}`,
+				timeout: 8000,
+			},
+			{ maxAttempts: 3, baseDelayMs: 2500, maxDelayMs: 8000, label: `EmbedStats(${classroomId})` },
+		);
 		const existing = statsResp.data?.doc_ids || [];
 		presentDocIds = new Set(existing.map(String));
 	} catch (err) {
+		// Bail out rather than piling POST /hydrate onto a cold-starting or 429-throttled agent;
+		// Python's lazy store.ensure_hydrated() will recover if ChromaDB actually has a miss.
 		console.warn(`[Hydrate] Could not check vector stats for classroom ${classroomId}: ${err.message}`);
+		return { hydrated: false, indexedDocIds: [] };
 	}
 
 	const missingIds = targetMaterials
@@ -167,13 +174,17 @@ export async function ensureClassroomHydrated(classroomId, docIds = []) {
 
 	if (knowledgeDocs.length > 0) {
 		try {
-			await axios.post(
-				`${AGENT_SERVICE_URL}/hydrate`,
+			await requestAgentWithRetry(
 				{
-					classroom_id: String(classroomId),
-					documents: knowledgeDocs,
+					method: 'post',
+					url: `${AGENT_SERVICE_URL}/hydrate`,
+					data: {
+						classroom_id: String(classroomId),
+						documents: knowledgeDocs,
+					},
+					timeout: 30000,
 				},
-				{ timeout: 30000 },
+				{ maxAttempts: 3, baseDelayMs: 2500, maxDelayMs: 8000, label: `Hydrate(${classroomId})` },
 			);
 			for (const d of knowledgeDocs) presentDocIds.add(d.doc_id);
 			console.log(

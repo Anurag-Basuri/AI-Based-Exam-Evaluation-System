@@ -84,25 +84,31 @@ export const useAgentSession = () => {
         sessionStartedRef.current = true;
 
         try {
-            setSteps([]);
+            setIsGenerating(true);
+            setSteps([{ type: 'info', message: 'Waking AI agent & initializing exam session...', id: Date.now() }]);
             setDraft(null);
             setMessages([]);
-            
-            const res = await axiosInstance.post('/api/v1/agent/sessions', {
-                classroomId,
-                config
-            });
-            
+
+            const res = await axiosInstance.post(
+                '/api/v1/agent/sessions',
+                { classroomId, config },
+                { timeout: 120000 },
+            );
+
             const newSessionId = res.data.data.sessionId;
             setSessionId(newSessionId);
-            
+
             // Start listening to the stream
             const token = _getToken();
             const streamUrl = `${API_BASE_URL}/api/v1/agent/sessions/${newSessionId}/generate/stream?token=${token}`;
             await _handleStream(streamUrl);
-            
         } catch (error) {
-            toast.error(error.response?.data?.message || 'Failed to start agent session');
+            const fallbackMsg =
+                error.code === 'ECONNABORTED'
+                    ? 'AI agent took too long to wake up. Please try again.'
+                    : 'Failed to start agent session';
+            toast.error(error.response?.data?.message || fallbackMsg);
+            setSteps([]);
             setIsGenerating(false);
             sessionStartedRef.current = false; // Allow retry on error
         }
@@ -196,7 +202,7 @@ export const useAgentSession = () => {
     const fetchSessionState = async (id = sessionId) => {
         if (!id) return;
         try {
-            const res = await axiosInstance.get(`/api/v1/agent/sessions/${id}`);
+            const res = await axiosInstance.get(`/api/v1/agent/sessions/${id}`, { timeout: 60000 });
             const fetchedDraft = res.data.draft;
             if (Array.isArray(fetchedDraft)) {
                 setDraft(fetchedDraft);
@@ -210,7 +216,11 @@ export const useAgentSession = () => {
     const saveDraft = async () => {
         if (!sessionId) return null;
         try {
-            const res = await axiosInstance.post(`/api/v1/agent/sessions/${sessionId}/save`);
+            const res = await axiosInstance.post(
+                `/api/v1/agent/sessions/${sessionId}/save`,
+                {},
+                { timeout: 60000 },
+            );
             toast.success('Draft saved as a new Exam successfully!');
             return res.data.data;
         } catch (error) {
