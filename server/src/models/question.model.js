@@ -96,7 +96,7 @@ questionSchema.index(
 
 // Validation
 questionSchema.pre('validate', function (next) {
-	// Ensure slug exists; make deterministic (no nanoid) so different teachers can have the same base slug
+	// Ensure slug exists and is unique per question (multiple exams from the same material can share stems)
 	if (!this.slug && this.text) {
 		const base = String(this.text || '')
 			.toLowerCase()
@@ -104,8 +104,7 @@ questionSchema.pre('validate', function (next) {
 			.trim()
 			.replace(/\s+/g, '-')
 			.slice(0, 60);
-		// use deterministic slug (no random suffix). uniqueness is enforced with createdBy
-		this.slug = base || 'q';
+		this.slug = `${base || 'q'}-${nanoid(6)}`;
 	}
 
 	// MCQ validations
